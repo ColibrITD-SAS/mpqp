@@ -1072,7 +1072,11 @@ class QCircuit:
         """
         from qiskit.quantum_info.operators import Operator
 
-        qiskit_circuit = self.to_other_language(Language.QISKIT).reverse_bits()
+        qiskit_circuit = (
+            self.without_measurements(deep_copy=False)
+            .to_other_language(Language.QISKIT)
+            .reverse_bits()
+        )
         if TYPE_CHECKING:
             assert isinstance(qiskit_circuit, QuantumCircuit)
         matrix = Operator.from_circuit(qiskit_circuit).to_matrix()
@@ -1204,6 +1208,10 @@ class QCircuit:
         )
         circ, phase = replace_custom_gate(qiskit_circuit, size, list(range(size)))
         cls = QCircuit.from_other_language(circ.reverse_bits())
+        for i in range(size):
+            from mpqp.gates import Id
+
+            cls.add(Id(i))
         cls.input_g_phase = phase
         return cls
 
