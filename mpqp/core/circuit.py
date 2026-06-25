@@ -2245,10 +2245,9 @@ class QCircuit:
                         return qc
 
                     elif line.startswith("OPENQASM 3.0"):
-                        from mpqp.translation.qasm import open_qasm_3_to_2
+                        from mpqp.translation.qasm import qasm3_parse
 
-                        qasm2_code = open_qasm_3_to_2(qcircuit)
-                        qc = qasm2_parse(qasm2_code)
+                        qc = qasm3_parse(qcircuit, Language.QASM3)
 
                         return qc
                     break
