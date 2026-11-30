@@ -124,6 +124,14 @@ _________
 
 .. automodule:: mpqp.execution.providers.quantinuum
 
+MIMIQ
+^^^^^
+
+Execution
+_________
+
+.. automodule:: mpqp.execution.providers.mimiq
+
 .. _con-setup:
 
 Connection setup
