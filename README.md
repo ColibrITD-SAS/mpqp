@@ -46,7 +46,7 @@ Provider integrations are available as optional extras:
 | MIMIQ                | `pip install "mpqp[mimiq]"`  |
 | All providers        | `pip install "mpqp[all]"`    |
 
-The `mimiq` extra includes Exaqt for offline sampling and
+The `mimiq` extra includes cloud execution and Exaqt for offline sampling and
 statevectors on Windows x86-64, Linux x86-64, and macOS Apple Silicon. It is
 included in `all`. Use `MIMIQDevice.LOCAL_STATEVECTOR` for local execution
 without an account.
