@@ -387,3 +387,33 @@ def test_cirq_symbolic_expressions(
             expected_probability
         )
         assert cirq.parameter_names(translated) == set(values)
+
+
+@pytest.mark.parametrize(
+    'gate_type, pauli',
+    [
+        (Rxx, X(0).to_canonical_matrix()),
+        (Ryy, Y(0).to_canonical_matrix()),
+        (Rzz, Z(0).to_canonical_matrix()),
+    ],
+)
+@pytest.mark.parametrize('targets', [[0, 2], [2, 0], [1, 3]])
+def test_rotation_matrix_preserves_noncontiguous_qubit_order(
+    gate_type: type[Rxx] | type[Ryy] | type[Rzz], pauli: Matrix, targets: list[int]
+):
+    angle = 0.37
+    gate = gate_type(angle, targets[0], targets[1])
+    expected = np.cos(angle / 2) * np.eye(8) - 1j * np.sin(angle / 2) * np.kron(
+        pauli, np.kron(np.eye(2), pauli)
+    )
+    np.testing.assert_allclose(gate.to_matrix(), expected, atol=1e-12, rtol=1e-12)
+    product = np.eye(1)
+    for qubit in range(5):
+        product = np.kron(product, pauli if qubit in targets else np.eye(2))
+    explicit = np.cos(angle / 2) * np.eye(32) - 1j * np.sin(angle / 2) * product
+    np.testing.assert_allclose(gate.to_matrix(5), explicit, atol=1e-12, rtol=1e-12)
+
+
+def test_rotation_matrix_rejects_width_equal_to_last_qubit_index():
+    with pytest.raises(ValueError, match='at least 3'):
+        Rxx(0.37, 0, 2).to_matrix(2)

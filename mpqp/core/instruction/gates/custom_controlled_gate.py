@@ -66,7 +66,7 @@ class CustomControlledGate(ControlledGate):
 
         l = 2 ** len(self.targets)
         m = np.identity(2 ** (len(self.controls) + len(self.targets)), dtype=complex)
-        m[-l:, -l:] = self.non_controlled_gate.to_matrix()
+        m[-l:, -l:] = self.non_controlled_gate.to_canonical_matrix()
         return m
 
     def inverse(self) -> "CustomControlledGate":
@@ -74,7 +74,8 @@ class CustomControlledGate(ControlledGate):
 
     def to_custom_gate(self) -> CustomGate:
         "Returns the CustomGate equivalent of this gate."
-        targets = sorted(self.targets + self.controls)
+        connections = self.connections()
+        targets = list(range(min(connections), max(connections) + 1))
 
         return CustomGate(self.to_matrix(), targets)
 
