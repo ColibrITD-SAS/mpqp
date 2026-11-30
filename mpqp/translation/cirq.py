@@ -45,7 +45,6 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
             phase. Other gates use Cirq's QASM export and share its limitations.
         """
         import numpy as np
-
         from cirq import (
             EigenGate,
             GlobalPhaseGate,
@@ -60,7 +59,6 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
 
         from mpqp import QCircuit
         from mpqp.gates import CustomGate, Rxx, Ryy, Rzz
-
         from mpqp.translation.qasm.qasm_to_mpqp import (
             parse_qasm2_gates,
             qasm2_parse,
@@ -119,7 +117,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
 
     def get_cirq_gate_set() -> set[type[Gate]]:
         """Return gates directly representable by Cirq."""
-        from mpqp.gates import CNOT, Rx, Ry, Rz, PRX, Rzz, Rxx, Ryy
+        from mpqp.gates import CNOT, PRX, Rx, Rxx, Ry, Ryy, Rz, Rzz
 
         return {Rx, Ry, Rz, CNOT, PRX, Rzz, Rxx, Ryy}
 
@@ -166,7 +164,6 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
             Measure,
         )
         from mpqp.core.instruction.gates.gate import Gate
-
         from mpqp.core.languages import Language
 
         cirq_qubits = [NamedQubit(f"q_{i}") for i in range(circuit.nb_qubits)]
