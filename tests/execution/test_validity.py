@@ -1304,5 +1304,8 @@ def test_global_phase_statevector(
     circuit.input_g_phase = gphase
     result = run(circuit, device)
     np.testing.assert_allclose(
-        result.state_vector.vector, np.exp(1j * gphase) * matrix[:, 0], atol=1e-8
+        result.state_vector.vector,
+        np.exp(1j * gphase) * matrix[:, 0],
+        rtol=rtol,
+        atol=atol,
     )
