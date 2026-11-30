@@ -1583,7 +1583,7 @@ class QCircuit:
         elif language == Language.BRAKET:
             from mpqp.translation.braket import mpqp_to_braket
 
-            return mpqp_to_braket(self, skip_pre_measure)
+            return mpqp_to_braket(self, skip_pre_measure, skip_measurements)
 
         elif language == Language.CIRQ:
             from mpqp.translation.cirq import mpqp_to_cirq

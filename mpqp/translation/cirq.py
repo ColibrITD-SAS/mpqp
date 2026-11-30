@@ -171,6 +171,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
 
         cirq_qubits = [NamedQubit(f"q_{i}") for i in range(circuit.nb_qubits)]
         cirq_circuit = CirqCircuit()
+        global_phase = circuit.input_g_phase
 
         for qubit in cirq_qubits:
             cirq_circuit.append(I(qubit))
@@ -202,8 +203,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
                             )
                             custom_cirq_circuit = qasm2_to_cirq_Circuit(qasm2_code)
                             cirq_circuit += custom_cirq_circuit
-                            # TODO: handle gphase in the circuit
-                            circuit._generated_g_phase += gphase  # type: ignore[reporPrivateUsage]
+                            global_phase += gphase
                         else:
                             cirq_pre_measure = pre_measure.to_other_language(
                                 Language.CIRQ
@@ -266,13 +266,11 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
                 circuit.noises,
             )
 
-        if circuit.input_g_phase != 0:
+        if global_phase != 0:
             import numpy as np
             from cirq import GlobalPhaseGate
 
-            cirq_circuit.insert(
-                0, GlobalPhaseGate(np.exp(1j * circuit.input_g_phase)).on()
-            )
+            cirq_circuit.insert(0, GlobalPhaseGate(np.exp(1j * global_phase)).on())
 
         return cirq_circuit
 

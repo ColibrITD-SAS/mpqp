@@ -7,10 +7,12 @@ from sympy import symbols
 
 from mpqp import ATOSDevice, AWSDevice, GOOGLEDevice, IBMDevice, QCircuit, Result, run
 from mpqp.core.instruction.gates.gate import SingleQubitGate
+from mpqp.core.languages import Language
 from mpqp.execution import AvailableDevice
 from mpqp.gates import *
 from mpqp.tools.circuit import random_circuit
 from mpqp.tools.maths import is_unitary, matrix_eq, rand_orthogonal_matrix
+from tests._translation import NATIVE_LANGUAGES, assert_gate_translation
 
 
 def test_custom_gate_is_unitary():
@@ -386,3 +388,12 @@ q: ┤ CustomGate(theta) ├
    └───────────────────┘"""
 
     assert str(CustomGate(np.array([[theta, 0], [0, 1]]), [0])) == correct_result
+
+
+MATRIX_TRANSLATION_GATES = [CustomGate(np.array([[0, 1j], [1j, 0]]), [2])]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', MATRIX_TRANSLATION_GATES)
+def test_custom_gate_forward_translation(gate: CustomGate, language: Language):
+    assert_gate_translation(gate, language)

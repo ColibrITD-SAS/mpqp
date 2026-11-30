@@ -10,6 +10,7 @@ from mpqp.core.languages import Language
 from mpqp.gates import *
 from mpqp.tools.errors import UnsupportedGateError
 from mpqp.tools.maths import matrix_eq
+from tests._translation import NATIVE_LANGUAGES, assert_gate_translation
 
 COMPOSED_GATES = [
     Rxx(np.pi / 2, 0, 1),
@@ -239,3 +240,17 @@ def test_composedgates_error(gate: Gate):
         match=r"Rxx cannot be represented.*Missing gates: CNOT",
     ):
         resolve_composed_gate(gate, {Rx})
+
+
+FORWARD_TRANSLATION_GATES = [
+    PRX(0.3, -0.5, 2),
+    Rxx(0.3, 2, 0),
+    Ryy(0.7, 0, 2),
+    Rzz(-0.6, 2, 1),
+]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', FORWARD_TRANSLATION_GATES)
+def test_composed_gate_forward_translation(gate: Gate, language: Language):
+    assert_gate_translation(gate, language)

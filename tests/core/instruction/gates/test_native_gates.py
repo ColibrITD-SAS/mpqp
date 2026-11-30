@@ -7,6 +7,10 @@ from mpqp.core.languages import Language
 from mpqp.gates import *
 from mpqp.tools.generics import Matrix
 from mpqp.tools.maths import cos, exp, matrix_eq, sin
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+)
 
 theta: Expr
 phi: Expr
@@ -387,6 +391,38 @@ def test_cirq_symbolic_expressions(
             expected_probability
         )
         assert cirq.parameter_names(translated) == set(values)
+
+
+NUMERIC_TRANSLATION_GATES = [
+    X(0),
+    Y(2),
+    Z(1),
+    H(0),
+    S(1),
+    S_dagger(2),
+    T(0),
+    P(0.3, 1),
+    Rx(0.4, 2),
+    Ry(-0.2, 0),
+    Rz(0.8, 1),
+    U(0.2, 0.4, -0.7, 0),
+    Rk(3, 1),
+    Rk_dagger(3, 1),
+    CNOT(2, 0),
+    CP(0.3, 2, 0),
+    CZ(0, 2),
+    SWAP(2, 0),
+    TOF([2, 0], 1),
+    Id(2),
+    CRk(3, 2, 0),
+    CRk_dagger(3, 0, 2),
+]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', NUMERIC_TRANSLATION_GATES)
+def test_native_gate_translation_matches_matrix(gate: Gate, language: Language):
+    assert_gate_translation(gate, language)
 
 
 @pytest.mark.parametrize(
