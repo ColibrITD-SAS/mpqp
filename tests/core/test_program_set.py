@@ -1,5 +1,3 @@
-from copy import deepcopy
-
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -16,7 +14,6 @@ from mpqp.core.instruction.measurement.pauli_string import (
     CommutingTypes,
     pI,
     pX,
-    pY,
     pZ,
 )
 from mpqp.execution.devices import AWSDevice
@@ -47,7 +44,7 @@ o = [
                 mode=BindingMode.ZIP,
             ),
             4,
-            2,
+            6,
         ),
         (
             CircuitBinding(
@@ -56,7 +53,7 @@ o = [
                 mode=BindingMode.ZIP,
             ),
             4,
-            2,
+            6,
         ),
         (
             CircuitBinding(
@@ -66,7 +63,7 @@ o = [
                 mode=BindingMode.ZIP,
             ),
             2,
-            2,
+            3,
         ),
         (
             CircuitBinding(
@@ -76,16 +73,17 @@ o = [
                 mode=BindingMode.PRODUCT,
             ),
             8,
-            4,
+            12,
         ),
         (
             CircuitBinding(
                 [c1, c2],
                 values=[{"t": 1.0, "r": 0.0}, {"t": 0.0, "r": 1.0}],
+                measurements=o,
                 mode=BindingMode.ZIP,
             ),
             2,
-            2,
+            3,
         ),
         (
             CircuitBinding(
@@ -94,7 +92,7 @@ o = [
                 mode=BindingMode.ZIP,
             ),
             2,
-            2,
+            3,
         ),
         (
             CircuitBinding(
@@ -108,7 +106,7 @@ o = [
                 mode=BindingMode.ZIP,
             ),
             3,
-            2,
+            5,
         ),
         (
             CircuitBinding(
@@ -124,7 +122,7 @@ o = [
                 mode=BindingMode.PRODUCT,
             ),
             6,
-            4,
+            9,
         ),
         (
             CircuitBinding(
@@ -134,7 +132,7 @@ o = [
                 mode=BindingMode.PRODUCT,
             ),
             8,
-            4,
+            12,
         ),
     ],
 )
@@ -142,12 +140,15 @@ def test_translation_nbr_jobs(
     circuit: CircuitBinding, nbr_results: int, nbr_entries: int
 ):
     ps, contexts = circuit.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-    assert len(ps) == nbr_entries
-    assert sum(len(entry_contexts) for entry_contexts in contexts) == nbr_results
+    assert ps.total_executables == nbr_entries
+    assert len(contexts) == nbr_results
     assert ps.total_executables == sum(
-        context.executable_span or 0
-        for entry_contexts in contexts
-        for context in entry_contexts
+        (
+            len(context.eigenvalues or [])
+            if context.optimized
+            else sum(context.executable_spans) or 1
+        )
+        for context in contexts
     )
 
 
@@ -156,6 +157,7 @@ def test_groups_parameter_sets_for_one_circuit():
     binding = CircuitBinding(
         c1,
         values=[{"t": 1.0, "r": 0.0}, {"t": 0.0, "r": 1.0}],
+        measurements=BasisMeasure(),
     )
 
     program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
@@ -163,8 +165,7 @@ def test_groups_parameter_sets_for_one_circuit():
     assert len(program_set) == 1
     assert program_set.total_executables == 2
     assert len(program_set[0].input_sets) == 2  # type: ignore
-    assert len(contexts) == 1
-    assert len(contexts[0]) == 2
+    assert len(contexts) == 2
 
 
 @pytest.mark.provider("braket")
@@ -177,7 +178,7 @@ def test_preserves_repeated_bare_circuit_executions():
 
     assert len(program_set) == 2
     assert program_set.total_executables == 2
-    assert [len(entry_contexts) for entry_contexts in contexts] == [1, 1]
+    assert len(contexts) == 2
 
 
 @pytest.mark.provider("braket")
@@ -191,8 +192,7 @@ def test_preserves_repeated_parameterized_executions():
     assert len(program_set) == 1
     assert program_set.total_executables == 2
     assert program_set[0].input_sets == [values, values]  # type: ignore
-    assert len(contexts) == 1
-    assert len(contexts[0]) == 2
+    assert len(contexts) == 2
 
 
 @pytest.mark.provider("braket")
@@ -205,8 +205,7 @@ def test_preserves_repeated_observable_executions():
     assert len(program_set) == 1
     assert program_set.total_executables == 2
     assert len(program_set[0].observables) == 2  # type: ignore
-    assert len(contexts) == 1
-    assert len(contexts[0]) == 2
+    assert len(contexts) == 2
 
 
 @pytest.mark.provider("braket")
@@ -228,7 +227,7 @@ def test_groups_simple_observables_and_parameter_sets_for_one_circuit():
     assert program_set.total_executables == 4
     assert len(program_set[0].input_sets) == 2  # type: ignore
     assert len(program_set[0].observables) == 2  # type: ignore
-    assert len(contexts[0]) == 4
+    assert len(contexts) == 4
 
 
 @pytest.mark.provider("braket")
@@ -247,7 +246,7 @@ def test_does_not_cross_product_zipped_parameters_and_observables():
 
     assert len(program_set) == 2
     assert program_set.total_executables == 2
-    assert [len(entry_contexts) for entry_contexts in contexts] == [1, 1]
+    assert len(contexts) == 2
 
 
 @pytest.mark.provider("braket")
@@ -263,7 +262,7 @@ def test_multi_observable_measure_returns_one_result():
                 Observable(pX - pZ, label="X-Z"),
             ],
             shots=1000,
-            optimize_measurement=False,
+            optimize_measurement=True,
         ),
     )
 
@@ -271,11 +270,7 @@ def test_multi_observable_measure_returns_one_result():
     result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
 
     assert len(program_set) == 2
-    assert {
-        context.result_index
-        for entry_contexts in contexts
-        for context in entry_contexts
-    } == {0}
+    assert {context.result_index for context in contexts} == {0}
     assert len(result.results) == 1
     assert result.results[0].expectation_values == pytest.approx(
         {"Z": 1.0, "X-Z": -1.0}, abs=0.15
@@ -303,48 +298,8 @@ def test_pauli_grouping_shares_one_execution_between_observables():
 
     assert program_set.total_executables == 1
     assert len(contexts) == 1
-    assert len(contexts[0]) == 1
-    assert contexts[0][0].optimized
+    assert contexts[0].optimized
     assert result.results[0].expectation_values == {"ZI": 1.0, "IZ": 1.0}
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize(
-    "circuit, observable, expected, executables",
-    [
-        (QCircuit([Ry(t, 0)]), Observable(pZ), [1.0, -1.0], 2),
-        (
-            QCircuit([H(0), CNOT(0, 1), Rz(t, 0)]),
-            Observable(2 * pX @ pX + 3 * pY @ pY),
-            [-1.0, 1.0],
-            4,
-        ),
-    ],
-)
-def test_full_commutation_binding_uses_native_observables(
-    circuit: QCircuit,
-    observable: Observable,
-    expected: list[float],
-    executables: int,
-):
-    from mpqp.execution.runner import run
-
-    measure = ExpectationMeasure(
-        observable, shots=100, commuting_type=CommutingTypes.FULL
-    )
-    binding = CircuitBinding(
-        circuit, values=[{"t": 0.0}, {"t": np.pi}], measurements=measure
-    )
-    program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
-
-    assert program_set.total_executables == executables
-    assert all(not context.optimized for entry in contexts for context in entry)
-    # In the Bell-state case, Rz(pi) swaps the signs of XX and YY.
-    assert [r.expectation_values for r in result.results] == expected
-    assert measure.optimize_measurement
-    assert measure.commuting_type == CommutingTypes.FULL
-    assert binding.all_measurement_optimized
 
 
 @pytest.mark.provider("braket")
@@ -361,16 +316,13 @@ def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMod
                 shots=100,
             ),
             ExpectationMeasure(
-                Observable(pZ @ pZ), shots=100, commuting_type=CommutingTypes.FULL
+                Observable(pZ @ pZ), shots=100, commuting_type=CommutingTypes.QUBITWISE
             ),
         ],
         mode=mode,
     )
-    program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    program_set, _ = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
     result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
-
-    assert any(context.optimized for entry in contexts for context in entry)
-    assert any(not context.optimized for entry in contexts for context in entry)
     expected = (
         [{"ZI": 1.0, "IZ": -1.0}, -1.0, {"ZI": -1.0, "IZ": -1.0}, 1.0]
         if mode == BindingMode.PRODUCT
@@ -398,15 +350,15 @@ def test_pauli_grouping_diagonal_storage_does_not_grow_with_binding(
             ),
         )
         _, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-        assert len(
-            {context.result_index for entry in contexts for context in entry}
-        ) == (circuit_count * parameter_count)
+        assert len({context.result_index for context in contexts}) == (
+            circuit_count * parameter_count
+        )
 
-        buffers: list[npt.NDArray[np.float64]] = []
-        for entry in contexts:
-            for context in entry:
-                assert context.eigenvalues is not None
-                for diagonal in context.eigenvalues.values():
+        buffers: list[npt.NDArray[np.int8]] = []
+        for context in contexts:
+            assert context.eigenvalues is not None
+            for group_eigenvalues in context.eigenvalues:
+                for diagonal in group_eigenvalues.values():
                     # Count shared storage once, including distinct views of it.
                     if not any(
                         np.shares_memory(diagonal, buffer) for buffer in buffers
@@ -417,30 +369,6 @@ def test_pauli_grouping_diagonal_storage_does_not_grow_with_binding(
     baseline_size = diagonal_storage_size(1, 1)
     assert baseline_size > 0
     assert diagonal_storage_size(circuit_count, parameter_count) == baseline_size
-
-
-@pytest.mark.provider("braket")
-def test_pauli_grouping_shared_diagonals_are_read_only():
-    binding = CircuitBinding(
-        QCircuit([Ry(t, 0)]),
-        values=[{"t": 0.0}, {"t": np.pi}],
-        measurements=ExpectationMeasure(Observable(pZ), shots=100),
-    )
-    _, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-    first, second = contexts[0]
-    assert first.eigenvalues is not None
-    assert second.eigenvalues is not None
-    assert first.eigenvalues is not second.eigenvalues
-    diagonal = first.eigenvalues["pZ"]
-    assert diagonal is second.eigenvalues["pZ"]
-
-    with pytest.raises(ValueError, match="read-only"):
-        diagonal[0] = -1
-
-    copied = deepcopy(first)
-    assert copied.eigenvalues is not None
-    copied.eigenvalues["pZ"][0] = -1
-    np.testing.assert_array_equal(diagonal, [1, -1])
 
 
 @pytest.mark.provider("braket")

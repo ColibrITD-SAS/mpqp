@@ -93,18 +93,18 @@ def pauli_grouping_greedy(
     return groups
 
 
-def pauli_monomial_eigenvalues(monom: PauliStringMonomial) -> npt.NDArray[np.float64]:
+def pauli_monomial_eigenvalues(monom: PauliStringMonomial) -> npt.NDArray[np.int8]:
     """Returns the eigenvalues of a Pauli monomial as a numpy array."""
     import numpy as np
 
-    first_half = np.array([1], dtype=np.float64)
+    first_half = np.array([1], dtype=np.int8)
     n = len(monom.atoms) // 2
     for i in range(n):
         first_half = np.kron(first_half, monom.atoms[i].eigen_values)
-    second_half = np.array([1], dtype=np.float64)
+    second_half = np.array([1], dtype=np.int8)
     for j in range(n, len(monom.atoms)):
         second_half = np.kron(second_half, monom.atoms[j].eigen_values)
-    return np.kron(first_half, second_half)  # pyright: ignore[reportReturnType]
+    return np.kron(first_half, second_half)
 
 
 def full_commutation_pauli_grouping_ibm_clique(monomials: list[PauliStringMonomial]):
@@ -130,21 +130,23 @@ def reconstruct_full_counts(counts: dict[str, float], length: int):
 
 
 def build_pauli_monomial_expectation_value(
-    measure: ExpectationMeasure, monomial_values: dict[str, float]
+    counts: list[float],
+    monomial_eigenvalues: dict[str, npt.NDArray[np.int8]],
+    nb_shots: int = 0,
 ) -> tuple[dict[str, float], dict[str, float]]:
     """Build the expectation values of PauliString observables in measure from a dictionary containing the expectation values of the monomials."""
+    import math
+
     exp_values: dict[str, float] = {}
     error: dict[str, float] = {}
-    for i, obs in enumerate(measure.observables):
-        string = obs.pauli_string
-        local: float = 0
-        for monoms in string.monomials:
-            if TYPE_CHECKING:
-                assert isinstance(monoms.coef, (int, float))
-            local += monomial_values[monoms.name] * monoms.coef
-        exp_values.update({f"observable_{i}": local})
-        variance = (1.0 - local**2) / measure.shots if measure.shots != 0 else 0.0
-        error.update({f"observable_{i}": variance})
+
+    for name, e in monomial_eigenvalues.items():
+        local_exp_value = np.dot(counts, e)
+        exp_values.update({name: local_exp_value})
+        local_variance = (
+            math.sqrt((1.0 - local_exp_value**2) / nb_shots) if nb_shots != 0 else 0.0
+        )
+        error.update({name: local_variance})
     return (exp_values, error)
 
 
@@ -169,22 +171,23 @@ def build_pauli_grouping_result(
         assert isinstance(job.measure, ExpectationMeasure)
     for i, obs in enumerate(job.measure.observables):
         string = obs.pauli_string
-        local: float = 0
-        var = {}
+        local: float = 0.0
         for monoms in string.monomials:
             if TYPE_CHECKING:
                 assert isinstance(monoms.coef, (int, float))
-            local += expectation_values[monoms.name] * monoms.coef
-            if variance is not None:
-                var.update({monoms.name: variance[monoms.name]})
-        results.update({f"observable_{i}": local})
-        errors.update({f"observable_{i}": var if variance is not None else None})
+            local += expectation_values[str(monoms.name)] * monoms.coef
+        obs_name = obs.label
+        if obs_name is None:
+            obs_name = f"observable_{i}"
+        results.update({obs_name: local})
+        errors.update({obs_name: variance if variance is not None else None})
     job.status = JobStatus.DONE
     if len(results) == 1:
+        name = list(results.keys())[0]
         return Result(
             job,
-            results["observable_0"],
-            errors=errors["observable_0"],
+            results[name],
+            errors=errors[name],
             shots=job.measure.shots,
         )
     return Result(job, results, errors=errors, shots=job.measure.shots)

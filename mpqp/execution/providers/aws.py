@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import math
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Optional, cast
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
 from mpqp.core import QCircuit
-from mpqp.core.binding import BindingParameters, CircuitBinding
+from mpqp.core.binding import CircuitBinding
 from mpqp.core.instruction.gates import CRk
 from mpqp.core.instruction.measurement import (
     BasisMeasure,
@@ -265,6 +265,7 @@ def run_circuit_binding(
     Raises:
         ValueError: If the job does not target an AWS device.
     """
+    from mpqp import Job
 
     circuitBinding = job.circuit
     assert isinstance(circuitBinding, CircuitBinding)
@@ -277,7 +278,7 @@ def run_circuit_binding(
         )
     device = get_braket_device(job.device, is_noisy=circuitBinding.is_noisy)
     reservation_arn = provider_params.reservation_arn if provider_params else None
-    braket_circuit, jobs = circuitBinding.to_other_device(job.device)
+    braket_circuit, contexts = circuitBinding.to_other_device(job.device)
 
     if TYPE_CHECKING:
         from braket.circuits import Circuit as braket_Circuit
@@ -286,7 +287,7 @@ def run_circuit_binding(
     with optional_reservation_arn(device, reservation_arn):
         task = device.run(braket_circuit, shots=None, inputs=None)
     task_result = task.result()
-    nbr_shots = circuitBinding.shots if circuitBinding.shots is not None else 0
+    nb_shots = circuitBinding.shots if circuitBinding.shots is not None else 0
     job.id = task.id
     job.status = JobStatus.DONE
 
@@ -296,274 +297,122 @@ def run_circuit_binding(
         )
 
         assert isinstance(task_result, ProgramSetQuantumTaskResult)
-    if len(task_result.entries) != len(jobs):
+    if len(task_result.entries) != len(contexts):
         raise ValueError(
             "Braket returned a different number of program entries than requested."
         )
 
-    indexed_results = []
-    if job.job_type == JobType.OBSERVABLE:
-        if TYPE_CHECKING:
-            assert circuitBinding.measurements
-            assert isinstance(circuitBinding.measurements[0], ExpectationMeasure)
-        observable_results: dict[
-            int,
-            tuple[
-                QCircuit,
-                ExpectationMeasure,
-                BindingParameters | None,
-                dict[int, tuple[float, float]],
-            ],
-        ] = {}
-        grouped_observable_results: dict[
-            int,
-            tuple[
-                QCircuit,
-                ExpectationMeasure,
-                BindingParameters | None,
-                dict[str, float],
-                set[int],
-            ],
-        ] = {}
-        for execution, contexts in zip(task_result.entries, jobs):
-            if any(context.optimized for context in contexts):
-                if not all(context.optimized for context in contexts):
-                    raise ValueError(
-                        "A Braket program entry cannot mix grouped and native "
-                        "observable contexts."
-                    )
-                if len(execution.entries) != len(contexts):
-                    raise ValueError(
-                        "Braket returned a different number of grouped executions "
-                        "than requested."
-                    )
-                for measured_entry, context in zip(execution.entries, contexts):
-                    measurement = context.measurement
-                    if not isinstance(measurement, ExpectationMeasure):
-                        raise TypeError(
-                            "Grouped observable context must contain an "
-                            "ExpectationMeasure."
-                        )
-                    if context.group_index is None or context.eigenvalues is None:
-                        raise ValueError(
-                            "Grouped observable context is missing its group index "
-                            "or eigenvalues."
-                        )
-
-                    result_data = grouped_observable_results.get(context.result_index)
-                    if result_data is None:
-                        result_data = (
-                            context.circuit,
-                            measurement,
-                            context.values,
-                            {},
-                            set(),
-                        )
-                        grouped_observable_results[context.result_index] = result_data
-
-                    expectation_values = result_data[3]
-                    for name, eigenvalues in context.eigenvalues.items():
-                        probabilities = np.zeros(len(eigenvalues), dtype=np.float64)
-                        for state, probability in measured_entry.probabilities.items():
-                            state_index = int(state, 2)
-                            if state_index >= len(probabilities):
-                                raise ValueError(
-                                    "Braket returned a measurement state that does "
-                                    "not match the grouped observable dimension."
-                                )
-                            probabilities[state_index] = float(probability.real)
-                        expectation_values[name] = float(
-                            np.dot(eigenvalues, probabilities)
-                        )
-                    result_data[4].add(context.group_index)
-                continue
-
-            expected_executions = 0
-            for context in contexts:
-                if len(context.executable_spans) == 0:
-                    raise ValueError(
-                        "Observable execution context is missing its executable "
-                        "span."
-                    )
-                expected_executions += context.executable_spans
-            if len(execution.entries) != expected_executions:
-                raise ValueError(
-                    "Braket returned a different number of observable executions "
-                    "than requested."
+    results = []
+    task_result_index = 0
+    sub_result_index = 0
+    for context in contexts:
+        if isinstance(context.measurement, ExpectationMeasure):
+            if context.measurement.optimize_measurement:
+                from mpqp.tools.pauli_grouping import (
+                    reconstruct_full_counts,
+                    build_pauli_monomial_expectation_value,
+                    build_pauli_grouping_result,
                 )
-            executable_index = 0
-            for context in contexts:
-                circuit = context.circuit
-                measurement = context.measurement
-                variables = context.values
-                span = context.executable_span
-                result_index = context.result_index
-                observable_index = context.observable_index
-                if not isinstance(measurement, ExpectationMeasure):
-                    raise TypeError(
-                        "Observable execution context must contain an "
-                        "ExpectationMeasure."
-                    )
-                assert span is not None
-                if observable_index is None:
-                    raise ValueError(
-                        "Observable execution context is missing its observable index."
-                    )
-                exp_value = 0
-                error = 0
-                for result in execution.entries[
-                    executable_index : executable_index + span
-                ]:
-                    expectation = result.expectation
-                    if expectation is None:
-                        raise ValueError("Braket returned no observable expectation.")
-                    c = (
-                        result.observable.coefficient  # pyright: ignore[reportOptionalMemberAccess]
-                    )
-                    var = (c**2 - expectation**2) / nbr_shots  # cannot be 0
-                    exp_value += expectation
-                    error += var
-                executable_index += span
-                result_data = observable_results.get(result_index)
-                if result_data is None:
-                    result_data = (circuit, measurement, variables, {})
-                    observable_results[result_index] = result_data
-                result_data[3][observable_index] = (exp_value, error)
+                from mpqp.execution import Job
 
-        for result_index, (
-            circuit,
-            measurement,
-            variables,
-            results,
-        ) in observable_results.items():
-            if len(results) != measurement.nb_observables:
-                raise ValueError(
-                    "Braket did not return every observable from the "
-                    "ExpectationMeasure."
-                )
-            if measurement.nb_observables == 1:
-                result_value, error_value = results[0]
-            else:
-                result_value = {}
-                error_value = {}
-                for index in range(measurement.nb_observables):
-                    exp_value, error = results[index]
-                    result_value.update(
-                        {
-                            measurement.observables[index].label
-                            or f"observable_{index}": exp_value
-                        }
-                    )
-                    error_value.update(
-                        {
-                            measurement.observables[index].label
-                            or f"observable_{index}": error
-                        }
-                    )
-            local_job = Job(job.job_type, circuit, job.device, measurement, variables)
-            local_job.id = job.id
-            local_job.status = job.status
-            indexed_results.append(
-                (
-                    result_index,
-                    Result(
-                        local_job, result_value, errors=error_value, shots=nbr_shots
-                    ),
-                )
-            )
-
-        for result_index, (
-            circuit,
-            measurement,
-            variables,
-            expectation_values,
-            received_groups,
-        ) in grouped_observable_results.items():
-            expected_groups = set(range(len(measurement.get_pauli_grouping())))
-            if received_groups != expected_groups:
-                raise ValueError(
-                    "Braket did not return every Pauli group from the "
-                    "ExpectationMeasure."
-                )
-
-            result_values: dict[str, float] = {}
-            error_values: dict[str, None] = {}
-            for observable_index, observable in enumerate(measurement.observables):
-                value = 0j
-                for monomial in observable.pauli_string.monomials:
-                    coefficient = complex(cast(complex, monomial.coef))
-                    value += coefficient * expectation_values[monomial.name]
-                if not np.isclose(value.imag, 0):
-                    raise ValueError(
-                        "Grouped Hermitian observable produced a complex expectation "
-                        "value."
-                    )
-                label = observable.label or f"observable_{observable_index}"
-                result_values[label] = float(value.real)
-                error_values[label] = None
-
-            local_job = Job(job.job_type, circuit, job.device, measurement, variables)
-            local_job.id = job.id
-            local_job.status = job.status
-            if measurement.nb_observables == 1:
-                grouped_result_value: float | dict[str, float] = next(
-                    iter(result_values.values())
-                )
-                grouped_error_value: None | dict[str, None] = None
-            else:
-                grouped_result_value = result_values
-                grouped_error_value = error_values
-            indexed_results.append(
-                (
-                    result_index,
-                    Result(
-                        local_job,
-                        grouped_result_value,
-                        errors=grouped_error_value,
-                        shots=nbr_shots,
-                    ),
-                )
-            )
-    else:
-        for res, contexts in zip(task_result.entries, jobs):
-            if len(res.entries) != len(contexts):
-                raise ValueError(
-                    "Braket returned a different number of sample executions "
-                    "than requested."
-                )
-            for execution, context in zip(res.entries, contexts):
-                counts = execution.counts
-                sample_info = []
-                for state in counts.keys():
-                    sample_info.append(
-                        Sample(
-                            job.circuit.nb_qubits,
-                            count=counts[state],
-                            bin_str=state,
-                        )
-                    )
                 local_job = Job(
                     job.job_type,
                     context.circuit,
                     job.device,
-                    measurement=context.measurement,
-                    values=context.values,
+                    context.measurement,
+                    context.values,
                 )
-                local_job.id = job.id
-                local_job.status = JobStatus.DONE
-                indexed_results.append(
-                    (
-                        context.result_index,
-                        Result(
-                            local_job,
-                            sample_info,
-                            shots=nbr_shots,
-                        ),
+                if TYPE_CHECKING:
+                    assert context.eigenvalues
+                nbr_execution = len(context.eigenvalues)
+                full_counts: list[float] = []
+                exp_values = {}
+                variance = {}
+                for i in range(nbr_execution):
+                    if sub_result_index >= len(task_result[task_result_index]):
+                        sub_result_index = 0
+                        task_result_index += 1
+                    result = task_result[task_result_index][sub_result_index]
+                    sub_result_index += 1
+                    eigen = context.eigenvalues[i]
+                    full_counts = reconstruct_full_counts(
+                        result.probabilities,
+                        2**context.measurement.nb_qubits,
                     )
+                    local_data = build_pauli_monomial_expectation_value(
+                        full_counts, eigen, nb_shots
+                    )
+                    exp_values.update(local_data[0])
+                    variance.update(local_data[1])
+
+                local_result = build_pauli_grouping_result(
+                    local_job, exp_values, variance
                 )
 
-    indexed_results.sort(key=lambda indexed_result: indexed_result[0])
-    return BatchResult([result for _, result in indexed_results])
+                results.append(local_result)
+            else:
+                exp_values = {}
+                variances = {}
+                for obs_index, span in enumerate(context.executable_spans):
+                    local_result = 0
+                    local_variance = 0
+                    for i in range(span):
+                        if sub_result_index >= len(task_result[task_result_index]):
+                            sub_result_index = 0
+                            task_result_index += 1
+                        result = task_result[task_result_index][sub_result_index]
+                        sub_result_index += 1
+
+                        exp_value = result.expectation
+                        if TYPE_CHECKING:
+                            assert exp_value
+                        monom_variance = (1.00 - exp_value**2) if nb_shots != 0 else 0
+                        local_result += exp_value
+                        local_variance += monom_variance
+                    obs_name = context.measurement.observables[obs_index].label
+                    if obs_name is None:
+                        obs_name = f"observable_{obs_index}"
+                    exp_values.update({obs_name: local_result})
+                    variances.update({obs_name: local_variance})
+                if len(exp_values) == 1:
+                    name = list(exp_values.keys())[0]
+                    exp_values = exp_values[name]
+                    variances = variances[name]
+                local_job = Job(
+                    JobType.OBSERVABLE,
+                    context.circuit,
+                    AWSDevice.BRAKET_LOCAL_SIMULATOR,
+                    context.measurement,
+                    context.values,
+                )
+                results.append(Result(local_job, exp_values, variances, shots=nb_shots))
+        else:
+            if sub_result_index >= len(task_result[task_result_index]):
+                sub_result_index = 0
+                task_result_index += 1
+            result = task_result[task_result_index][sub_result_index]
+            sub_result_index += 1
+            counts = result.counts
+            sample_info = []
+            if TYPE_CHECKING:
+                assert context.measurement
+            for state in counts.keys():
+                sample_info.append(
+                    Sample(
+                        context.measurement.nb_qubits,
+                        count=counts[state],
+                        bin_str=state,
+                    )
+                )
+            local_job = Job(
+                JobType.SAMPLE,
+                context.circuit,
+                AWSDevice.BRAKET_LOCAL_SIMULATOR,
+                context.measurement,
+                context.values,
+            )
+            results.append(Result(local_job, data=sample_info, shots=nb_shots))
+    return BatchResult(results)
 
 
 def run_braket_observable(

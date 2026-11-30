@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
     from mpqp.execution._execution_context import ExecutionContext
     from mpqp.execution.devices import AvailableDevice, AWSDevice, IBMDevice
-    from mpqp.translation.braket import BraketPauliGroupingContext
+    from mpqp.translation.braket import ProgramSetContext
 
 BindingParameters = dict[Union[Expr, str], Union[Complex, float]]
 """Parameter values keyed by symbolic expressions or parameter names."""
@@ -591,7 +591,7 @@ class CircuitBinding:
     @overload
     def to_other_device(
         self, device: AWSDevice, backend_sim: Optional[AerSimulator] = None
-    ) -> tuple[ProgramSet, list[list[BraketPauliGroupingContext]]]: ...
+    ) -> tuple[ProgramSet, list[ProgramSetContext]]: ...
     @overload
     def to_other_device(
         self, device: IBMDevice, backend_sim: Optional[AerSimulator] = None
@@ -601,13 +601,13 @@ class CircuitBinding:
         self, device: AvailableDevice, backend_sim: Optional[AerSimulator] = None
     ) -> (
         list[tuple[EstimatorPubLike, list[ExecutionContext]]]
-        | tuple[ProgramSet, list[list[BraketPauliGroupingContext]]]
+        | tuple[ProgramSet, list[ProgramSetContext]]
     ): ...
     def to_other_device(
         self, device: AvailableDevice, backend_sim: Optional[AerSimulator] = None
     ) -> (
         list[tuple[EstimatorPubLike, list[ExecutionContext]]]
-        | tuple[ProgramSet, list[list[BraketPauliGroupingContext]]]
+        | tuple[ProgramSet, list[ProgramSetContext]]
     ):
         """Translate a binding for the selected provider.
 
