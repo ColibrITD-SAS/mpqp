@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from mpqp.core.circuit import QCircuit
 
 
+__all__ = ["mpqp_to_mimiq"]
+
+
 @lru_cache(maxsize=1)
 def _gate_constructors() -> dict[type[Gate], Callable[..., Any]]:
     import mimiqcircuits as mc
