@@ -9,7 +9,6 @@ from mpqp.environment.var_cache import (
 
 if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
     from mpqp.core.instruction.gates.gate import Gate
-    from mpqp.core.instruction.gates.gate_decomposition import resolve_gate
     from mpqp.core.instruction.gates.native_gates import U
     from mpqp.execution._execution_context import ExecutionContext
 
@@ -83,8 +82,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
                       └───┘
             c: 2/══════════
         """
-        from qiskit.circuit import Operation, QuantumCircuit
-        from qiskit.circuit.quantumcircuit import CircuitInstruction
+        from qiskit.circuit import QuantumCircuit
         from qiskit.quantum_info import Operator
 
         from mpqp.core.instruction import (
@@ -101,12 +99,15 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         )
         from mpqp.core.instruction.gates.gate import Gate
         from mpqp.core.languages import Language
+        from mpqp.translation.adapters import resolve_adapter_gate
+        from mpqp.translation.adapters.qiskit import QiskitGateAdapter
 
         # to avoid defining twice the same parameter, we keep trace of the
         # added parameters, and we use those instead of new ones when they
         # are used more than once
 
         qiskit_parameters = set()
+        adapter = QiskitGateAdapter(qiskit_parameters, printing)
         if circuit.nb_cbits == 0:
             new_circ = QuantumCircuit(circuit.nb_qubits)
         else:
@@ -118,37 +119,17 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         for instruction in circuit._instructions:  # pyright: ignore[reportPrivateUsage]
             if isinstance(instruction, (Measure, Breakpoint)):
                 continue
-            options = (
-                {"printing": printing}
-                if isinstance(instruction, (CustomGate, CustomControlledGate))
-                else {}
-            )
-
-            if (
-                printing
-                and isinstance(instruction, CustomControlledGate)
-                and isinstance(instruction.non_controlled_gate, CustomGate)
-            ):
-                instr = [instruction]
-
-            elif isinstance(instruction, Gate):
-                qiskit_gate_set = get_qiskit_gate_set()
-                instr = list(
-                    resolve_gate(
-                        instruction,
-                        qiskit_gate_set,
-                    )
-                )
+            if isinstance(instruction, Gate):
+                instr = list(resolve_adapter_gate(instruction, adapter))
             else:
                 instr = [instruction]
 
             for instruction in instr:
-                qiskit_inst = instruction.to_other_language(
-                    Language.QISKIT, qiskit_parameters, **options
-                )
-                if TYPE_CHECKING:
-                    assert isinstance(
-                        qiskit_inst, (CircuitInstruction, Operation, Operator)
+                if isinstance(instruction, Gate):
+                    qiskit_inst = adapter.translate_gate(instruction)
+                else:
+                    qiskit_inst = instruction.to_other_language(
+                        Language.QISKIT, qiskit_parameters
                     )
                 cargs = []
 
@@ -191,9 +172,9 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
 
                 for pre_measure in measurement.pre_measure:
                     cargs = []
-                    qiskit_pre_measure = pre_measure.to_other_language(
-                        Language.QISKIT, qiskit_parameters
-                    )
+                    qiskit_pre_measure = adapter.translate_gate(pre_measure)
+                    if TYPE_CHECKING:
+                        assert not isinstance(qiskit_pre_measure, Operator)
                     new_circ.append(
                         qiskit_pre_measure,
                         list(reversed(pre_measure.targets)),
