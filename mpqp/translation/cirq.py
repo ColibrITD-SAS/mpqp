@@ -153,6 +153,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
         from cirq.circuits.circuit import Circuit as CirqCircuit
         from cirq.ops.identity import I
         from cirq.ops.named_qubit import NamedQubit
+        from cirq.ops.raw_types import Gate as CirqGate
 
         from mpqp.core.instruction import (
             Barrier,
@@ -222,8 +223,6 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
                 if isinstance(gate, (ExpectationMeasure, Barrier, Breakpoint)):
                     continue
                 elif isinstance(gate, CustomGate):
-                    from cirq.ops.raw_types import Gate as CirqGate
-
                     custom_gate = instructions[0]
 
                     targets = []
@@ -243,6 +242,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
                     for control in gate.controls:
                         controls.append(cirq_qubits[control])
                     cirq_instruction = gate.to_other_language(Language.CIRQ)
+                    assert isinstance(cirq_instruction, CirqGate)
                     cirq_circuit.append(cirq_instruction.on(*controls, *targets))
                 else:
                     if skip_measurements and isinstance(gate, Measure):
