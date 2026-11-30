@@ -49,15 +49,13 @@ def test_controlled_matrix_preserves_cyclic_qubit_order(
     assert (tuple(gate.controls), tuple(gate.targets)) == original
 
 
-def test_controlled_custom_gate_keeps_idle_qubits_in_matrix_span():
-    gate = CustomControlledGate(2, CustomGate(np.diag([1, 1j]), [0]))
+@pytest.mark.parametrize('control', [2, 30])
+def test_controlled_custom_gate_keeps_compact_matrix_and_wire_order(control: int):
+    gate = CustomControlledGate(control, CustomGate(np.diag([1, 1j]), [0]))
     converted = gate.to_custom_gate()
-    assert converted.targets == [0, 1, 2]
+    assert converted.targets == [control, 0]
     np.testing.assert_allclose(
-        converted.to_canonical_matrix(),
-        np.diag([1, 1, 1, 1, 1, 1j, 1, 1j]),
-        atol=1e-12,
-        rtol=1e-12,
+        converted.to_canonical_matrix(), np.diag([1, 1, 1, 1j]), atol=1e-12, rtol=1e-12
     )
 
 

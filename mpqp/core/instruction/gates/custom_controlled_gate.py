@@ -73,11 +73,11 @@ class CustomControlledGate(ControlledGate):
         return CustomControlledGate(self.controls, self.non_controlled_gate.inverse())
 
     def to_custom_gate(self) -> CustomGate:
-        "Returns the CustomGate equivalent of this gate."
-        connections = self.connections()
-        targets = list(range(min(connections), max(connections) + 1))
+        """Return an equivalent custom gate with controls before targets.
 
-        return CustomGate(self.to_matrix(), targets)
+        The matrix covers the gate's own qubits in their declared order.
+        """
+        return CustomGate(self.to_canonical_matrix(), self.controls + self.targets)
 
     def to_other_language(
         self,

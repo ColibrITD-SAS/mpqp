@@ -128,17 +128,13 @@ def test_controlled_gate_roundtrip(
     expected = reference_unitary(circuit)
     actual = reference_unitary(converted)
     # Verify target order and relative phases before classifying the separate
-    # known Qiskit import problem with dense custom-gate definition phases.
+    # known Qiskit import problem with custom-gate definition phases.
     assert_unitary_equivalent(actual, expected)
-    if (
-        language == Language.QISKIT
-        and isinstance(gate.non_controlled_gate, CustomGate)
-        and len(gate.targets) > 1
-    ):
+    if language == Language.QISKIT and isinstance(gate.non_controlled_gate, CustomGate):
         request.applymarker(
             pytest.mark.xfail(
                 strict=True,
-                reason='Qiskit import through QASM drops dense custom-gate definition phase',
+                reason='Qiskit import through QASM drops custom-gate definition phase',
             )
         )
     np.testing.assert_allclose(actual, expected, atol=1e-8, rtol=1e-8)
