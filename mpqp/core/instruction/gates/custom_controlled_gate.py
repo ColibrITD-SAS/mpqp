@@ -84,6 +84,9 @@ class CustomControlledGate(ControlledGate):
         qiskit_parameters: Optional[set["Parameter"]] = None,
         printing: bool = False,
     ) -> Any:
+        if language == Language.MIMIQ:
+            return super().to_other_language(language, qiskit_parameters)
+
         if isinstance(self.non_controlled_gate, CustomGate):
             if language == Language.QISKIT and printing:
                 from qiskit.circuit import Gate as QiskitGate

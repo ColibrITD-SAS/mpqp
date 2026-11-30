@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from abc import ABC
 from functools import reduce
-from typing import Optional, Union, cast
+from typing import TYPE_CHECKING, Optional, Union, cast
 
+from mpqp.core.languages import Language
 from mpqp.tools.generics import Matrix
+
+if TYPE_CHECKING:
+    from qiskit._accelerate.circuit import Parameter
 
 from .gate import Gate
 
@@ -48,6 +52,22 @@ class ControlledGate(Gate, ABC):
         """See parameter description."""
 
         Gate.__init__(self, targets, label)
+
+    def to_other_language(
+        self,
+        language: Language = Language.QISKIT,
+        qiskit_parameters: Optional[set["Parameter"]] = None,
+    ):
+        """Translate the underlying gate and retain its controls."""
+        if language == Language.MIMIQ:
+            from mimiqcircuits import Control
+            from mimiqcircuits import Gate as MimiqGate
+
+            operation = self.non_controlled_gate.to_other_language(language)
+            if not isinstance(operation, MimiqGate):
+                raise TypeError('Expected the controlled operation to be a MIMIQ gate.')
+            return Control(len(self.controls), operation)
+        return super().to_other_language(language, qiskit_parameters)
 
     def to_matrix(self, desired_gate_size: int = 0) -> Matrix:
         import numpy as np

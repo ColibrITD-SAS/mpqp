@@ -1,47 +1,27 @@
 """Native MIMIQ translation without execution or cloud authentication."""
 
+from __future__ import annotations
+
 import subprocess
 import sys
 from copy import deepcopy
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pytest
 from numpy.typing import NDArray
-from mpqp import (
-    CNOT,
-    CP,
-    CZ,
-    PRX,
-    SWAP,
-    TOF,
-    BasisMeasure,
-    CustomControlledGate,
-    CustomGate,
-    Gate,
-    H,
-    HadamardBasis,
-    Language,
-    P,
-    QCircuit,
-    Rk,
-    Rk_dagger,
-    Rx,
-    Rxx,
-    Ry,
-    Ryy,
-    Rz,
-    Rzz,
-    S,
-    S_dagger,
-    T,
-    U,
-    X,
-    Y,
-    Z,
-)
+from sympy import symbols
+
+from mpqp import BasisMeasure, HadamardBasis, Language, QCircuit
+from mpqp.gates import *
+from mpqp.tools.generics import classproperty
 from mpqp.translation.mimiq import mpqp_to_mimiq
 
 mc = pytest.importorskip('mimiqcircuits')
 pytestmark = pytest.mark.provider('mimiq')
+
+if TYPE_CHECKING:
+    from mimiqcircuits import Gate as MimiqGate
 
 
 def translated_matrix(circuit: QCircuit) -> NDArray[np.complex128]:
@@ -63,36 +43,40 @@ def translated_matrix(circuit: QCircuit) -> NDArray[np.complex128]:
     return matrix
 
 
-@pytest.mark.parametrize(
-    'gate',
-    [
-        X(0),
-        Y(2),
-        Z(1),
-        H(0),
-        S(1),
-        S_dagger(2),
-        T(0),
-        P(0.3, 1),
-        Rx(0.4, 2),
-        Ry(-0.2, 0),
-        Rz(0.8, 1),
-        PRX(0.3, -0.5, 2),
-        U(0.2, 0.4, -0.7, 0),
-        Rk(3, 1),
-        Rk_dagger(3, 1),
-        Rxx(0.3, 2, 0),
-        Ryy(0.7, 0, 2),
-        Rzz(-0.6, 2, 1),
-        CNOT(2, 0),
-        CP(0.3, 2, 0),
-        CZ(0, 2),
-        SWAP(2, 0),
-        TOF([2, 0], 1),
-        CustomControlledGate([2, 0], Ry(0.7, 1)),
-        CustomGate(np.array([[0, 1j], [1j, 0]]), [2]),
-    ],
-)
+TRANSLATED_GATES = [
+    X(0),
+    Y(2),
+    Z(1),
+    H(0),
+    S(1),
+    S_dagger(2),
+    T(0),
+    P(0.3, 1),
+    Rx(0.4, 2),
+    Ry(-0.2, 0),
+    Rz(0.8, 1),
+    PRX(0.3, -0.5, 2),
+    U(0.2, 0.4, -0.7, 0),
+    Rk(3, 1),
+    Rk_dagger(3, 1),
+    Rxx(0.3, 2, 0),
+    Ryy(0.7, 0, 2),
+    Rzz(-0.6, 2, 1),
+    CNOT(2, 0),
+    CP(0.3, 2, 0),
+    CZ(0, 2),
+    SWAP(2, 0),
+    TOF([2, 0], 1),
+    CustomControlledGate([2, 0], Ry(0.7, 1)),
+    CustomGate(np.array([[0, 1j], [1j, 0]]), [2]),
+    Id(2),
+    CRk(3, 2, 0),
+    CRk_dagger(3, 0, 2),
+    CustomControlledGate([2, 0], CustomGate(np.diag([1, 1j]), [1])),
+]
+
+
+@pytest.mark.parametrize("gate", TRANSLATED_GATES)
 def test_translation_matches_circuit_matrix(gate: Gate):
     circuit = QCircuit([H(0), Ry(0.43, 1), Rx(0.27, 2), gate], nb_qubits=4)
     expected = circuit.to_matrix()[:, 0]
@@ -100,6 +84,94 @@ def test_translation_matches_circuit_matrix(gate: Gate):
     actual = translated_matrix(circuit)[:, 0]
     np.testing.assert_allclose(actual, expected, atol=1e-12)
     assert circuit == original
+
+
+@pytest.mark.parametrize("gate", TRANSLATED_GATES)
+def test_direct_gate_conversion_matches_canonical_matrix(gate: Gate):
+    original = deepcopy(gate)
+    translated = gate.to_other_language(Language.MIMIQ)
+    assert isinstance(translated, mc.Gate)
+    actual = np.asarray(translated.matrix().tolist(), dtype=np.complex128)
+    expected = np.asarray(gate.to_canonical_matrix(), dtype=np.complex128)
+    np.testing.assert_allclose(actual, expected, atol=1e-12)
+    assert gate == original
+
+
+class InheritedH(H):
+    pass
+
+
+class InheritedXX(Rxx):
+    pass
+
+
+@pytest.mark.parametrize(
+    'gate, native_type',
+    [(InheritedH(0), mc.GateH), (InheritedXX(0.3, 2, 0), mc.GateRXX)],
+)
+def test_inherited_gate_equivalence_keeps_native_operation(
+    gate: Gate, native_type: type[MimiqGate]
+):
+    translated = mpqp_to_mimiq(QCircuit([gate]))
+    assert isinstance(next(iter(translated)).operation, native_type)
+    np.testing.assert_allclose(
+        translated_matrix(QCircuit([gate])), QCircuit([gate]).to_matrix(), atol=1e-12
+    )
+
+
+def test_gate_equivalence_override_is_used_by_circuit_translation():
+    lookups: list[bool] = []
+
+    class NativeH(H):
+        @classproperty
+        def mimiq_gate(cls) -> type[MimiqGate]:
+            lookups.append(True)
+            return mc.GateH
+
+    translated = mpqp_to_mimiq(QCircuit([NativeH(0)]))
+    assert isinstance(next(iter(translated)).operation, mc.GateH)
+    assert lookups
+
+
+def test_composed_gate_without_native_equivalence_is_decomposed():
+    class DecomposedXX(Rxx):
+        @classproperty
+        def mimiq_gate(cls) -> type[MimiqGate]:
+            raise NotImplementedError
+
+    gate = DecomposedXX(0.37, 2, 0)
+    circuit = QCircuit([gate])
+    translated = mpqp_to_mimiq(circuit)
+    assert not any(isinstance(item.operation, mc.GateRXX) for item in translated)
+    np.testing.assert_allclose(
+        translated_matrix(circuit), circuit.to_matrix(), atol=1e-12
+    )
+
+
+theta = symbols('theta')
+
+
+@pytest.mark.parametrize(
+    'gate, expected, value',
+    [
+        (Rx(theta, 0), Rx(0.37, 0), 0.37),
+        (Rk(theta, 0), Rk(3, 0), 3),
+        (Rk_dagger(theta, 0), Rk_dagger(3, 0), 3),
+        (PRX(theta, -0.2, 0), PRX(0.37, -0.2, 0), 0.37),
+        (U(theta, -0.2, 0.4, 0), U(0.37, -0.2, 0.4, 0), 0.37),
+    ],
+)
+def test_symbolic_gate_conversion_preserves_parameters(
+    gate: Gate, expected: Gate, value: float
+):
+    translated = gate.to_other_language(Language.MIMIQ)
+    assert isinstance(translated, mc.Gate)
+    evaluated = translated.evaluate({theta: value})
+    np.testing.assert_allclose(
+        np.asarray(evaluated.matrix().tolist(), dtype=np.complex128),
+        np.asarray(expected.to_canonical_matrix(), dtype=np.complex128),
+        atol=1e-12,
+    )
 
 
 def test_global_phase_and_unused_qubits():
@@ -159,7 +231,9 @@ def guarded_import(name, *args, **kwargs):
         raise RuntimeError('Optional SDK imported while loading MPQP: ' + name)
     return original_import(name, *args, **kwargs)
 builtins.__import__ = guarded_import
-from mpqp import Language, QCircuit
+from mpqp import H, Language, QCircuit
+assert H(0) == H(0)
+assert H(0).to_dict()["targets"] == [0]
 assert Language.MIMIQ.name == 'MIMIQ'
 """
     subprocess.run(

@@ -200,6 +200,9 @@ class Gate(Instruction, ABC):
         """
         result = {}
         for attr_name in dir(self):
+            # SDK constructors are not serialized; avoid loading the optional SDK.
+            if attr_name == 'mimiq_gate':
+                continue
             if attr_name == "cirq_gate":
                 try:
                     import cirq  # pyright: ignore[reportUnusedImport]
