@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import numpy as np
 import pytest
 from sympy import Abs, Expr, I, Pow, Rational, acos, asin, atan, pi, sqrt, symbols
@@ -5,11 +7,14 @@ from sympy import Abs, Expr, I, Pow, Rational, acos, asin, atan, pi, sqrt, symbo
 from mpqp.core.circuit import QCircuit
 from mpqp.core.languages import Language
 from mpqp.gates import *
-from mpqp.tools.generics import Matrix
+from mpqp.tools.generics import Matrix, classproperty
 from mpqp.tools.maths import cos, exp, matrix_eq, sin
 from tests._translation import (
     NATIVE_LANGUAGES,
     assert_gate_translation,
+    assert_mimiq_gate_matrix,
+    reference_unitary,
+    translated_unitary,
 )
 
 theta: Expr
@@ -423,6 +428,101 @@ NUMERIC_TRANSLATION_GATES = [
 @pytest.mark.parametrize('gate', NUMERIC_TRANSLATION_GATES)
 def test_native_gate_translation_matches_matrix(gate: Gate, language: Language):
     assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('gate', NUMERIC_TRANSLATION_GATES)
+def test_mimiq_native_gate_conversion_matches_canonical_matrix(gate: Gate):
+    original = deepcopy(gate)
+    assert_mimiq_gate_matrix(gate)
+    assert gate == original
+
+
+class InheritedH(H):
+    pass
+
+
+class InheritedXX(Rxx):
+    pass
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize(
+    'gate, native_type',
+    [(InheritedH(0), "GateH"), (InheritedXX(0.3, 2, 0), "GateRXX")],
+)
+def test_mimiq_inherited_gate_equivalence_keeps_native_operation(
+    gate: Gate, native_type: str
+):
+    translated = QCircuit([gate]).to_other_language(Language.MIMIQ)
+    assert type(next(iter(translated)).operation).__name__ == native_type
+    np.testing.assert_allclose(
+        translated_unitary(QCircuit([gate]), Language.MIMIQ),
+        reference_unitary(QCircuit([gate])),
+        atol=1e-12,
+    )
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_gate_equivalence_override_is_used_by_circuit_translation():
+    import mimiqcircuits as mc
+    from mimiqcircuits import Gate as MimiqGate
+
+    lookups: list[bool] = []
+
+    class NativeH(H):
+        @classproperty
+        def mimiq_gate(cls) -> type[MimiqGate]:
+            lookups.append(True)
+            return mc.GateH
+
+    translated = QCircuit([NativeH(0)]).to_other_language(Language.MIMIQ)
+    assert isinstance(next(iter(translated)).operation, mc.GateH)
+    assert lookups
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize(
+    'gate, expected, value',
+    [
+        (Rx(theta, 0), Rx(0.37, 0), 0.37),
+        (Rk(theta, 0), Rk(3, 0), 3),
+        (Rk_dagger(theta, 0), Rk_dagger(3, 0), 3),
+        (PRX(theta, -0.2, 0), PRX(0.37, -0.2, 0), 0.37),
+        (U(theta, -0.2, 0.4, 0), U(0.37, -0.2, 0.4, 0), 0.37),
+    ],
+)
+def test_mimiq_symbolic_gate_conversion_preserves_parameters(
+    gate: Gate, expected: Gate, value: float
+):
+    import mimiqcircuits as mc
+
+    translated = gate.to_other_language(Language.MIMIQ)
+    assert isinstance(translated, mc.Gate)
+    evaluated = translated.evaluate({theta: value})
+    np.testing.assert_allclose(
+        np.asarray(evaluated.matrix().tolist(), dtype=np.complex128),
+        np.asarray(expected.to_canonical_matrix(), dtype=np.complex128),
+        atol=1e-12,
+    )
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_symbolic_expressions(
+    symbolic_circuits: list[tuple[QCircuit, dict[str, float], float]],
+):
+    from tests._translation import mimiq_circuit_unitary
+
+    for circuit, values, expected_probability in symbolic_circuits:
+        translated = circuit.to_other_language(Language.MIMIQ)
+        variables = set(translated.listvars())
+        assert {str(variable) for variable in variables} == set(values)
+        bound = translated.evaluate(values)
+        assert not bound.is_symbolic()
+        assert abs(
+            mimiq_circuit_unitary(bound, circuit.nb_qubits)[1, 0]
+        ) ** 2 == pytest.approx(expected_probability)
+        assert set(translated.listvars()) == variables
 
 
 @pytest.mark.parametrize(

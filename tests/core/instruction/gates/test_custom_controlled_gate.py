@@ -11,6 +11,7 @@ from mpqp.tools.maths import closest_unitary, rand_unitary_matrix
 from tests._translation import (
     NATIVE_LANGUAGES,
     assert_gate_translation,
+    assert_mimiq_gate_matrix,
     assert_unitary_equivalent,
     reference_unitary,
 )
@@ -103,6 +104,18 @@ def test_controlled_gate_forward_translation(
     gate: CustomControlledGate, language: Language
 ):
     assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize(
+    'gate',
+    [
+        CustomControlledGate([2, 0], Ry(0.7, 1)),
+        CustomControlledGate([2, 0], CustomGate(np.diag([1, 1j]), [1])),
+    ],
+)
+def test_mimiq_custom_controlled_gate_direct_conversion(gate: CustomControlledGate):
+    assert_mimiq_gate_matrix(gate)
 
 
 @pytest.mark.parametrize(

@@ -9,8 +9,15 @@ from mpqp.core.instruction.gates.gate_decomposition import (
 from mpqp.core.languages import Language
 from mpqp.gates import *
 from mpqp.tools.errors import UnsupportedGateError
+from mpqp.tools.generics import classproperty
 from mpqp.tools.maths import matrix_eq
-from tests._translation import NATIVE_LANGUAGES, assert_gate_translation
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+    assert_mimiq_gate_matrix,
+    reference_unitary,
+    translated_unitary,
+)
 
 COMPOSED_GATES = [
     Rxx(np.pi / 2, 0, 1),
@@ -254,3 +261,30 @@ FORWARD_TRANSLATION_GATES = [
 @pytest.mark.parametrize('gate', FORWARD_TRANSLATION_GATES)
 def test_composed_gate_forward_translation(gate: Gate, language: Language):
     assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('gate', FORWARD_TRANSLATION_GATES)
+def test_mimiq_composed_gate_direct_conversion(gate: Gate):
+    assert_mimiq_gate_matrix(gate)
+
+
+@pytest.mark.provider('mimiq')
+def test_composed_gate_without_native_equivalence_is_decomposed():
+    import mimiqcircuits as mc
+    from mimiqcircuits import Gate as MimiqGate
+
+    class DecomposedXX(Rxx):
+        @classproperty
+        def mimiq_gate(cls) -> type[MimiqGate]:
+            raise NotImplementedError
+
+    gate = DecomposedXX(0.37, 2, 0)
+    circuit = QCircuit([gate])
+    translated = circuit.to_other_language(Language.MIMIQ)
+    assert not any(isinstance(item.operation, mc.GateRXX) for item in translated)
+    np.testing.assert_allclose(
+        translated_unitary(circuit, Language.MIMIQ),
+        reference_unitary(circuit),
+        atol=1e-12,
+    )

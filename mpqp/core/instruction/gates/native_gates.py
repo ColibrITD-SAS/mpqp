@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from braket.circuits import FreeParameterExpression
     from mimiqcircuits import Gate as MimiqGate
     from qiskit._accelerate.circuit import Parameter, ParameterExpression
+    from symengine import Basic as MimiqParameter
     from sympy import Expr
 
 # pylance doesn't handle well Expr, so a lot of "type:ignore" will happen in
@@ -145,6 +146,14 @@ def _sympy_to_braket_param(
                 raise ValueError(f"Failed to evaluate sympy expression `{val}`: {e}")
     else:
         return float(val)
+
+
+def _sympy_to_mimiq_param(value: Expr | float) -> MimiqParameter | float:
+    """Use native SDK symbols so MIMIQ can discover and bind variables."""
+    from symengine import sympify
+    from sympy import Expr
+
+    return sympify(value) if isinstance(value, Expr) else value
 
 
 class NativeGate(Gate, SimpleClassReprABC):
@@ -306,7 +315,7 @@ class RotationGate(NativeGate, ParametrizedGate, SimpleClassReprABC):
                 return ControlledGate.to_other_language(
                     self, language, qiskit_parameters
                 )
-            return self.mimiq_gate(self.theta)
+            return self.mimiq_gate(_sympy_to_mimiq_param(self.theta))
 
         try:
             theta = float(self.theta)
@@ -1272,7 +1281,9 @@ class U(NativeGate, ParametrizedGate, SingleQubitGate):
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
         if language == Language.MIMIQ:
-            return self.mimiq_gate(*self.parameters)
+            return self.mimiq_gate(
+                *(_sympy_to_mimiq_param(value) for value in self.parameters)
+            )
 
         if language == Language.QISKIT:
 
@@ -1898,7 +1909,9 @@ class PRX(RotationGate, SingleQubitGate, ComposedGate):
     ):
 
         if language == Language.MIMIQ:
-            return self.mimiq_gate(*self.parameters)
+            return self.mimiq_gate(
+                *(_sympy_to_mimiq_param(value) for value in self.parameters)
+            )
 
         theta, phi = self.parameters[0], self.parameters[1]
         try:

@@ -2286,6 +2286,26 @@ def test_translation_barrier_preserves_quantum_state(language: Language):
     )
 
 
+@pytest.mark.provider('mimiq')
+def test_mimiq_native_translation_and_zero_shots():
+    import mimiqcircuits as mc
+
+    from mpqp.gates import Rxx
+
+    circuit = QCircuit([Rxx(0.3, 2, 0), BasisMeasure(shots=0)], nb_qubits=4)
+    translated = circuit.to_other_language(Language.MIMIQ, skip_measurements=True)
+    assert isinstance(next(iter(translated)).operation, mc.GateRXX)
+    assert translated.num_qubits() == 4
+    assert not any(isinstance(i.operation, mc.Measure) for i in translated)
+    assert isinstance(circuit.to_other_language(Language.MIMIQ), mc.Circuit)
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_translation_rejects_zero_qubits():
+    with pytest.raises(ValueError, match='at least one qubit'):
+        QCircuit(0).to_other_language(Language.MIMIQ)
+
+
 @pytest.mark.parametrize('language', NATIVE_LANGUAGES)
 def test_translation_keeps_measurements_terminal(language: Language):
     flags = translation_measurement_flags(

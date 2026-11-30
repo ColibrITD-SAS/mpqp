@@ -12,7 +12,11 @@ from mpqp.execution import AvailableDevice
 from mpqp.gates import *
 from mpqp.tools.circuit import random_circuit
 from mpqp.tools.maths import is_unitary, matrix_eq, rand_orthogonal_matrix
-from tests._translation import NATIVE_LANGUAGES, assert_gate_translation
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+    assert_mimiq_gate_matrix,
+)
 
 
 def test_custom_gate_is_unitary():
@@ -397,3 +401,9 @@ MATRIX_TRANSLATION_GATES = [CustomGate(np.array([[0, 1j], [1j, 0]]), [2])]
 @pytest.mark.parametrize('gate', MATRIX_TRANSLATION_GATES)
 def test_custom_gate_forward_translation(gate: CustomGate, language: Language):
     assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('gate', MATRIX_TRANSLATION_GATES)
+def test_mimiq_custom_gate_direct_conversion(gate: CustomGate):
+    assert_mimiq_gate_matrix(gate)

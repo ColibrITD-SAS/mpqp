@@ -62,3 +62,22 @@ def test_cirq():
         assert f'{passed} passed' in result.stdout
     if skipped:
         assert f'{skipped} skipped' in result.stdout
+
+
+def test_mpqp_import_does_not_load_optional_mimiq_sdks():
+    script = """
+import builtins
+original_import = builtins.__import__
+def guarded_import(name, *args, **kwargs):
+    if name.split('.')[0] in {'mimiqcircuits', 'exaqt'}:
+        raise RuntimeError('Optional SDK imported while loading MPQP: ' + name)
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = guarded_import
+from mpqp import H, Language, QCircuit
+assert H(0) == H(0)
+assert H(0).to_dict()["targets"] == [0]
+assert Language.MIMIQ.name == 'MIMIQ'
+"""
+    subprocess.run(
+        [sys.executable, '-c', script], check=True, capture_output=True, timeout=30
+    )
