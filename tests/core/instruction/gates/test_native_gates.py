@@ -7,6 +7,10 @@ from mpqp.core.languages import Language
 from mpqp.gates import *
 from mpqp.tools.generics import Matrix
 from mpqp.tools.maths import cos, exp, matrix_eq, sin
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+)
 
 theta: Expr
 phi: Expr
@@ -387,3 +391,65 @@ def test_cirq_symbolic_expressions(
             expected_probability
         )
         assert cirq.parameter_names(translated) == set(values)
+
+
+NUMERIC_TRANSLATION_GATES = [
+    X(0),
+    Y(2),
+    Z(1),
+    H(0),
+    S(1),
+    S_dagger(2),
+    T(0),
+    P(0.3, 1),
+    Rx(0.4, 2),
+    Ry(-0.2, 0),
+    Rz(0.8, 1),
+    U(0.2, 0.4, -0.7, 0),
+    Rk(3, 1),
+    Rk_dagger(3, 1),
+    CNOT(2, 0),
+    CP(0.3, 2, 0),
+    CZ(0, 2),
+    SWAP(2, 0),
+    TOF([2, 0], 1),
+    Id(2),
+    CRk(3, 2, 0),
+    CRk_dagger(3, 0, 2),
+]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', NUMERIC_TRANSLATION_GATES)
+def test_native_gate_translation_matches_matrix(gate: Gate, language: Language):
+    assert_gate_translation(gate, language)
+
+
+@pytest.mark.parametrize(
+    'gate_type, pauli',
+    [
+        (Rxx, X(0).to_canonical_matrix()),
+        (Ryy, Y(0).to_canonical_matrix()),
+        (Rzz, Z(0).to_canonical_matrix()),
+    ],
+)
+@pytest.mark.parametrize('targets', [[0, 2], [2, 0], [1, 3]])
+def test_rotation_matrix_preserves_noncontiguous_qubit_order(
+    gate_type: type[Rxx] | type[Ryy] | type[Rzz], pauli: Matrix, targets: list[int]
+):
+    angle = 0.37
+    gate = gate_type(angle, targets[0], targets[1])
+    expected = np.cos(angle / 2) * np.eye(8) - 1j * np.sin(angle / 2) * np.kron(
+        pauli, np.kron(np.eye(2), pauli)
+    )
+    np.testing.assert_allclose(gate.to_matrix(), expected, atol=1e-12, rtol=1e-12)
+    product = np.eye(1)
+    for qubit in range(5):
+        product = np.kron(product, pauli if qubit in targets else np.eye(2))
+    explicit = np.cos(angle / 2) * np.eye(32) - 1j * np.sin(angle / 2) * product
+    np.testing.assert_allclose(gate.to_matrix(5), explicit, atol=1e-12, rtol=1e-12)
+
+
+def test_rotation_matrix_rejects_width_equal_to_last_qubit_index():
+    with pytest.raises(ValueError, match='at least 3'):
+        Rxx(0.37, 0, 2).to_matrix(2)

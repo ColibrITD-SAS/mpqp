@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from copy import deepcopy
 from numbers import Complex
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -20,6 +21,12 @@ from mpqp.execution.devices import (
     AWSDevice,
     GOOGLEDevice,
     IBMDevice,
+)
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    reference_unitary,
+    translated_unitary,
+    translation_measurement_flags,
 )
 
 if TYPE_CHECKING:
@@ -1413,45 +1420,6 @@ def _circuit_with_intermediate_measurement() -> QCircuit:
     return QCircuit([X(0), BasisMeasure([0], [0], shots=1)]) + QCircuit([X(0)])
 
 
-@pytest.mark.provider("qiskit")
-def test_qiskit_translation_keeps_measurements_terminal():
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.QISKIT
-    )
-
-    assert [instruction.operation.name for instruction in converted_circuit.data] == [
-        "x",
-        "x",
-        "measure",
-    ]
-
-
-@pytest.mark.provider("cirq")
-def test_cirq_translation_keeps_measurements_terminal():
-    from cirq import MeasurementGate
-
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.CIRQ
-    )
-    operations = list(converted_circuit.all_operations())
-
-    assert isinstance(operations[-1].gate, MeasurementGate)
-    assert not any(
-        isinstance(operation.gate, MeasurementGate) for operation in operations[:-1]
-    )
-
-
-@pytest.mark.provider("braket")
-def test_braket_translation_keeps_measurements_terminal():
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.BRAKET
-    )
-
-    assert [
-        instruction.operator.name for instruction in converted_circuit.instructions
-    ] == ["X", "X", "Measure"]
-
-
 @pytest.fixture
 def list_braket_circuit() -> list[tuple[QCircuit, type, str]]:
     from braket.circuits import Circuit as BraketCircuit
@@ -2265,3 +2233,73 @@ def test_cirq_custom_gate_transpilation(size: int):
     cc = c.to_other_language(Language.CIRQ)
     ccc = QCircuit.from_other_language(cc)
     assert matrix_eq(m, ccc.to_matrix())
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_global_phase_and_unused_qubits(language: Language):
+    circuit = QCircuit([X(0)], nb_qubits=3)
+    circuit.input_g_phase = 0.37
+    original = deepcopy(circuit)
+    expected = np.exp(0.37j) * np.kron(X(0).to_canonical_matrix(), np.eye(4))
+    np.testing.assert_allclose(
+        reference_unitary(circuit), expected, atol=1e-12, rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language), expected, atol=1e-10, rtol=1e-10
+    )
+    assert circuit == original
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('skip_pre_measure', [False, True])
+def test_translation_dynamic_basis_change(language: Language, skip_pre_measure: bool):
+    from mpqp import HadamardBasis
+
+    circuit = QCircuit(
+        [H(2), H(0), BasisMeasure([2, 0], shots=16, basis=HadamardBasis())], nb_qubits=3
+    )
+    original = deepcopy(circuit)
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language, skip_pre_measure=skip_pre_measure),
+        reference_unitary(circuit, include_pre_measure=not skip_pre_measure),
+        atol=1e-10,
+        rtol=1e-10,
+    )
+    assert circuit == original
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_empty_circuit_with_declared_qubits(language: Language):
+    np.testing.assert_allclose(
+        translated_unitary(QCircuit(3), language), np.eye(8), atol=1e-12, rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_barrier_preserves_quantum_state(language: Language):
+    circuit = QCircuit([H(0), Barrier(), CNOT(0, 1)])
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language),
+        reference_unitary(circuit),
+        atol=1e-10,
+        rtol=1e-10,
+    )
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_keeps_measurements_terminal(language: Language):
+    flags = translation_measurement_flags(
+        _circuit_with_intermediate_measurement(), language
+    )
+    assert sum(flags) == 1
+    assert flags[-1]
+    assert not any(flags[:-1])
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_can_omit_measurements(language: Language):
+    flags = translation_measurement_flags(
+        _circuit_with_intermediate_measurement(), language, skip_measurements=True
+    )
+    assert flags
+    assert not any(flags)

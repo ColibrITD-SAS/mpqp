@@ -328,7 +328,9 @@ def run_pseudo_circuit_binding(
             if TYPE_CHECKING:
                 assert isinstance(vector, (list, np.ndarray))
             state_vector = StateVector(vector, nb_qubits=local_job.circuit.nb_qubits)
-            results.append(Result(local_job, state_vector, 0, 0))
+            results.append(
+                Result(local_job, state_vector, 0, 0, g_phase_handling=False)
+            )
 
     job.status = JobStatus.DONE
     return BatchResult(results)
@@ -1178,7 +1180,8 @@ def extract_result(
         if TYPE_CHECKING:
             assert isinstance(vector, (list, np.ndarray))
         state_vector = StateVector(vector, nb_qubits=job.circuit.nb_qubits)
-        return Result(job, state_vector, 0, 0)
+        # The native Braket circuit already includes the global phase.
+        return Result(job, state_vector, 0, 0, g_phase_handling=False)
 
     elif job.job_type == JobType.SAMPLE:
         if TYPE_CHECKING:

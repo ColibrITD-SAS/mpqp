@@ -7,27 +7,32 @@ from numpy import array  # pyright: ignore[reportUnusedImport]
 from mpqp.core.circuit import QCircuit
 from mpqp.core.languages import Language
 from mpqp.gates import *
-from mpqp.tools.maths import closest_unitary, matrix_eq, rand_unitary_matrix
+from mpqp.tools.maths import closest_unitary, rand_unitary_matrix
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+    assert_unitary_equivalent,
+    reference_unitary,
+)
 
-
-def all_cases_controlled_gates():
-    return [
-        CustomControlledGate([0, 2], X(1)),
-        CustomControlledGate([0, 1], X(2)),
-        CustomControlledGate([1, 2], X(0)),
-        CustomControlledGate(
-            [1], CustomGate(closest_unitary(rand_unitary_matrix(4)), [0, 2])
-        ),
-        CustomControlledGate(
-            [2], CustomGate(closest_unitary(rand_unitary_matrix(4)), [0, 1])
-        ),
-        CustomControlledGate(
-            [0], CustomGate(closest_unitary(rand_unitary_matrix(4)), [1, 2])
-        ),
-        CustomControlledGate(
-            [1], CustomGate(closest_unitary(rand_unitary_matrix(8)), [0, 2, 3])
-        ),
-    ]
+CONTROLLED_TRANSLATION_GATES = [
+    CustomControlledGate([0, 2], X(1)),
+    CustomControlledGate([0, 1], X(2)),
+    CustomControlledGate([1, 2], X(0)),
+    CustomControlledGate(2, CustomGate(np.diag([1, 1j]), [0])),
+    CustomControlledGate(
+        [1], CustomGate(closest_unitary(rand_unitary_matrix(4)), [0, 2])
+    ),
+    CustomControlledGate(
+        [2], CustomGate(closest_unitary(rand_unitary_matrix(4)), [0, 1])
+    ),
+    CustomControlledGate(
+        [0], CustomGate(closest_unitary(rand_unitary_matrix(4)), [1, 2])
+    ),
+    CustomControlledGate(
+        [1], CustomGate(closest_unitary(rand_unitary_matrix(8)), [0, 2, 3])
+    ),
+]
 
 
 @pytest.mark.parametrize(
@@ -92,61 +97,44 @@ def test_print_keeps_custom_gate_controls_visible():
     assert "Unitary" in drawing
 
 
-@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', CONTROLLED_TRANSLATION_GATES)
+def test_controlled_gate_forward_translation(
+    gate: CustomControlledGate, language: Language
+):
+    assert_gate_translation(gate, language)
+
+
 @pytest.mark.parametrize(
-    "gate",
-    all_cases_controlled_gates(),
+    'language',
+    [
+        pytest.param(
+            Language.QISKIT, id='qiskit', marks=pytest.mark.provider('qiskit')
+        ),
+        pytest.param(Language.CIRQ, id='cirq', marks=pytest.mark.provider('cirq')),
+        pytest.param(
+            Language.BRAKET, id='braket', marks=pytest.mark.provider('braket')
+        ),
+        pytest.param(Language.QASM2, id='qasm2', marks=pytest.mark.provider('qasm2')),
+        pytest.param(Language.QASM3, id='qasm3', marks=pytest.mark.provider('qasm3')),
+    ],
 )
-def test_translation_customcontrolledgate_qiskit(gate: CustomControlledGate):
-    c = QCircuit([gate])
-    c_qiskit = c.to_other_language(Language.QISKIT)
-    c_translated = QCircuit().from_other_language(c_qiskit)
-    assert matrix_eq(c.to_matrix(), c_translated.to_matrix(), atol=1e10, rtol=1e10)
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize(
-    "gate",
-    all_cases_controlled_gates(),
-)
-def test_translation_customcontrolledgate_cirq(gate: CustomControlledGate):
-    c = QCircuit([gate])
-    c_cirq = c.to_other_language(Language.CIRQ)
-    c_translated = QCircuit().from_other_language(c_cirq)
-    assert matrix_eq(c.to_matrix(), c_translated.to_matrix(), atol=1e10, rtol=1e10)
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize(
-    "gate",
-    all_cases_controlled_gates(),
-)
-def test_translation_customcontrolledgate_braket(gate: CustomControlledGate):
-    c = QCircuit([gate])
-    c_braket = c.to_other_language(Language.BRAKET)
-    c_translated = QCircuit().from_other_language(c_braket)
-    assert matrix_eq(c.to_matrix(), c_translated.to_matrix(), atol=1e10, rtol=1e10)
-
-
-@pytest.mark.provider("qasm3")
-@pytest.mark.parametrize(
-    "gate",
-    all_cases_controlled_gates(),
-)
-def test_translation_customcontrolledgate_qasm3(gate: CustomControlledGate):
-    c = QCircuit([gate])
-    c_qasm3 = c.to_other_language(Language.QASM3)
-    c_translated = QCircuit().from_other_language(c_qasm3)
-    assert matrix_eq(c.to_matrix(), c_translated.to_matrix(), atol=1e10, rtol=1e10)
-
-
-@pytest.mark.provider("qasm2")
-@pytest.mark.parametrize(
-    "gate",
-    all_cases_controlled_gates(),
-)
-def test_translation_customcontrolledgate_qasm2(gate: CustomControlledGate):
-    c = QCircuit([gate])
-    c_qasm2 = c.to_other_language(Language.QASM2)
-    c_translated = QCircuit().from_other_language(c_qasm2)
-    assert matrix_eq(c.to_matrix(), c_translated.to_matrix())
+@pytest.mark.parametrize('gate', CONTROLLED_TRANSLATION_GATES)
+def test_controlled_gate_roundtrip(
+    gate: CustomControlledGate, language: Language, request: pytest.FixtureRequest
+):
+    circuit = QCircuit([gate])
+    converted = QCircuit.from_other_language(circuit.to_other_language(language))
+    expected = reference_unitary(circuit)
+    actual = reference_unitary(converted)
+    # Verify target order and relative phases before classifying the separate
+    # known Qiskit import problem with custom-gate definition phases.
+    assert_unitary_equivalent(actual, expected)
+    if language == Language.QISKIT and isinstance(gate.non_controlled_gate, CustomGate):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason='Qiskit import through QASM drops custom-gate definition phase',
+            )
+        )
+    np.testing.assert_allclose(actual, expected, atol=1e-8, rtol=1e-8)
