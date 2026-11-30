@@ -40,6 +40,7 @@ on:
           - "myqlm"
           - "quantinuum"
           - "azure"
+          - "mimiq"
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -47,9 +48,9 @@ jobs:
       fail-fast: false
       matrix: 
         python-version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.python_v) || '["3.11", "3.12", "3.13"]') }}
-        provider: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.providers) || ((github.ref_name == 'main' || github.base_ref == 'main') && '["all", "qiskit", "cirq", "braket", "myqlm", "quantinuum", "azure"]' || '["all"]')) }}
+        provider: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.providers) || ((github.ref_name == 'main' || github.base_ref == 'main') && '["all", "qiskit", "cirq", "braket", "myqlm", "quantinuum", "azure", "mimiq"]' || '["all"]')) }}
         # Exercise each extra on PRs; main already covers every supported Python.
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[{"python-version":"3.12","provider":"qiskit"},{"python-version":"3.12","provider":"cirq"},{"python-version":"3.12","provider":"braket"},{"python-version":"3.12","provider":"myqlm"},{"python-version":"3.12","provider":"quantinuum"},{"python-version":"3.12","provider":"azure"}]') }}
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[{"python-version":"3.12","provider":"qiskit"},{"python-version":"3.12","provider":"cirq"},{"python-version":"3.12","provider":"braket"},{"python-version":"3.12","provider":"myqlm"},{"python-version":"3.12","provider":"quantinuum"},{"python-version":"3.12","provider":"azure"},{"python-version":"3.12","provider":"mimiq"}]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
