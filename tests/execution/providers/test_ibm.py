@@ -1,3 +1,10 @@
+"""IBM execution checks, including offline Runtime submission regressions.
+
+Runtime factories and backend lookups are patched in submission tests so no
+credentials or remote jobs are used. Real transpilation and PUB validation are
+retained to check layouts, parameter values, and the selected hardware target.
+"""
+
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +22,7 @@ from qiskit.primitives import (
 from qiskit.primitives.containers import BitArray, DataBin
 from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.primitives.containers.sampler_pub import SamplerPub
+from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime import EstimatorV2, SamplerV2
@@ -98,14 +106,14 @@ def test_ibm_session_preserves_instance_and_options(
         else BasisMeasure([0], shots=shots)
     )
     circuit = QCircuit([measurement], nb_qubits=1)
-    device = IBMDevice.IBM_BRISBANE
+    device = IBMDevice.IBM_LEAST_BUSY
     options = {
         "environment": {"private": True, "job_tags": ["session-test"]},
         "execution": {"init_qubits": False},
     }
     params = QiskitParams(instance="requested-instance", options=options)
-    backend = SimpleNamespace(name=device.value)
-    backend_lookup = Mock(return_value=backend)
+    backend = GenericBackendV2(2, seed=235)
+    backend_lookup = Mock(side_effect=[backend, GenericBackendV2(3, seed=236)])
     session = object()
     session_lookup = Mock(return_value=session)
 
@@ -130,9 +138,6 @@ def test_ibm_session_preserves_instance_and_options(
     monkeypatch.setattr(ibm_connection, "get_or_create_ibm_session", session_lookup)
     monkeypatch.setattr(qiskit_ibm_runtime, "EstimatorV2", primitive_factory)
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", primitive_factory)
-    monkeypatch.setattr(
-        QCircuit, "transpiled_for_device", lambda _self, _device: QuantumCircuit(1)
-    )
 
     if submit_only:
         job_id, job = submit(
@@ -156,6 +161,10 @@ def test_ibm_session_preserves_instance_and_options(
     session_lookup.assert_called_once_with(backend)
     primitive_factory.assert_called_once_with(mode=session, options=options)
     assert params.options == options
+    payload = primitive.run.call_args.args[0][0]
+    prepared = EstimatorPub.coerce(payload).circuit if observable else payload
+    assert isinstance(prepared, QuantumCircuit)
+    assert prepared.num_qubits == backend.num_qubits
 
 
 @pytest.mark.provider("qiskit")
@@ -244,6 +253,120 @@ def test_ibm_batch_rejects_zero_shots_without_submission(
     primitive_factory.return_value.run.assert_not_called()
 
 
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("noisy_index", [0, 1])
+def test_ibm_batch_rejects_noise_before_backend_lookup(
+    monkeypatch: pytest.MonkeyPatch, noisy_index: int
+):
+    from mpqp import Depolarizing
+    from mpqp.execution import ExecutionMode
+
+    backend_lookup = Mock(side_effect=AssertionError("Unexpected backend lookup"))
+    primitive_factory = Mock()
+    monkeypatch.setattr(ibm_provider, "get_backend", backend_lookup)
+    monkeypatch.setattr("qiskit_ibm_runtime.EstimatorV2", primitive_factory)
+    circuits = [
+        QCircuit([X(0), ExpectationMeasure(Observable(pZ), shots=100)])
+        for _ in range(2)
+    ]
+    circuits[noisy_index].add(Depolarizing(1))
+    with pytest.raises(DeviceJobIncompatibleError, match="NoiseModels"):
+        run(circuits, IBMDevice.IBM_BRISBANE, mode=ExecutionMode.BATCH)
+    backend_lookup.assert_not_called()
+    primitive_factory.assert_not_called()
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("cached", [False, True])
+def test_ibm_batch_uses_selected_backend_for_parameter_sweep(
+    monkeypatch: pytest.MonkeyPatch, cached: bool
+):
+    from mpqp.execution import ExecutionMode
+    from mpqp.execution.connection import ibm_connection
+
+    device = IBMDevice.IBM_LEAST_BUSY
+    backend = GenericBackendV2(2, seed=235)
+    backend_lookup = Mock(side_effect=[backend, GenericBackendV2(3, seed=236)])
+    monkeypatch.setattr(ibm_provider, "get_backend", backend_lookup)
+    monkeypatch.setattr(ibm_connection, "get_backend", backend_lookup)
+    theta = Symbol("theta", real=True)
+    circuit = QCircuit([Ry(theta, 0), ExpectationMeasure(Observable(pZ), shots=100)])
+    if cached:
+        circuit.transpiled_circuit[device] = circuit.to_other_device(
+            device, backend_sim=backend
+        )
+        circuit.bind_parameters(device, {theta: np.pi / 2})
+        monkeypatch.setattr(
+            QCircuit,
+            "to_other_device",
+            Mock(side_effect=AssertionError("Unexpected retranspilation")),
+        )
+    remote_job = Mock()
+    remote_job.job_id.return_value = "batch-job"
+    remote_job.result.return_value = PrimitiveResult(
+        [
+            PubResult(
+                DataBin(evs=np.array([value]), stds=np.array([0.0])),
+                metadata={"shots": 100},
+            )
+            for value in (1.0, -1.0)
+        ]
+    )
+    primitive = Mock(options=SimpleNamespace())
+    primitive.run.return_value = remote_job
+    factory = Mock(return_value=primitive)
+    monkeypatch.setattr("qiskit_ibm_runtime.EstimatorV2", factory)
+    batch = run(
+        circuit,
+        device,
+        values=[{theta: 0.0}, {theta: np.pi}],
+        mode=ExecutionMode.BATCH,
+        provider_params=QiskitParams(instance="selected-instance"),
+    )
+    backend_lookup.assert_called_once_with(device, "selected-instance")
+    assert factory.call_args.kwargs["mode"] is backend
+    primitive.run.assert_called_once()
+    pubs = [EstimatorPub.coerce(pub) for pub in primitive.run.call_args.args[0]]
+    assert len(pubs) == 2
+    assert all(pub.circuit.num_qubits == 2 for pub in pubs)
+    exact = (
+        StatevectorEstimator()
+        .run([(pub.circuit, pub.observables) for pub in pubs])
+        .result()
+    )
+    assert [
+        float(exact[index].data["evs"][0]) for index in range(len(exact))
+    ] == pytest.approx([1.0, -1.0])
+    assert isinstance(batch, BatchResult)
+    assert [result.expectation_values for result in batch.results] == pytest.approx(
+        [1.0, -1.0]
+    )
+    assert circuit.variables() == {theta}
+
+
+@pytest.mark.provider("qiskit")
+def test_ibm_batch_rejects_cache_for_incompatible_backend(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from qiskit_ibm_runtime.exceptions import IBMInputValueError
+
+    from mpqp.execution import ExecutionMode
+
+    device = IBMDevice.IBM_LEAST_BUSY
+    circuit = QCircuit([X(0), ExpectationMeasure(Observable(pZ), shots=100)])
+    circuit.transpiled_circuit[device] = circuit.to_other_device(
+        device, backend_sim=GenericBackendV2(3, seed=235)
+    )
+    monkeypatch.setattr(
+        ibm_provider, "get_backend", Mock(return_value=GenericBackendV2(2, seed=236))
+    )
+    factory = Mock()
+    monkeypatch.setattr("qiskit_ibm_runtime.EstimatorV2", factory)
+    with pytest.raises(IBMInputValueError):
+        run(circuit, device, mode=ExecutionMode.BATCH)
+    factory.return_value.run.assert_not_called()
+
+
 class _FakeQctrlRun:
     def __init__(self, result: Any, status: str = "DONE"):
         self.job_id = "qctrl-job-id"
@@ -329,7 +452,9 @@ def test_remote_observables_apply_layout_to_cached_logical_translation(
     monkeypatch.setattr(qiskit_ibm_runtime, "EstimatorV2", FakeEstimator)
     monkeypatch.setattr(qiskit_ibm_runtime, "Session", lambda **_kwargs: object())
     monkeypatch.setattr(
-        ibm_provider, "get_backend", lambda *_args: SimpleNamespace(name=device.value)
+        ibm_provider,
+        "get_backend",
+        lambda *_args: GenericBackendV2(physical_qubits, seed=235),
     )
 
     if batched:

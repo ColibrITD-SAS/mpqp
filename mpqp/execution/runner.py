@@ -285,10 +285,8 @@ def generate_job(
         template = circuit
         circuit = circuit.subs(values)
         if device in template.transpiled_circuit:
-            circuit.transpiled_circuit[device] = (
-                template._bound_transpiled_circuit(  # pyright: ignore[reportPrivateUsage]
-                    device, values
-                )
+            circuit.transpiled_circuit[device] = template.transpiled_for_device(
+                device, values=values
             )
             circuit.transpiled_noise_model = deepcopy(template.transpiled_noise_model)
 
@@ -982,7 +980,9 @@ def submit(
             instance = provider_params.instance if provider_params is not None else None
             backend = get_backend(device, instance)
             session = get_or_create_ibm_session(backend)
-            job_id, _ = submit_remote_ibm_session(job, session, provider_params)
+            job_id, _ = submit_remote_ibm_session(
+                job, session, backend, provider_params
+            )
         else:
             job_id, _ = submit_remote_ibm(job, provider_params)
 

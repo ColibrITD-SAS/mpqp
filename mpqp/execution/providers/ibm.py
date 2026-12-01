@@ -4,7 +4,7 @@ import math
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional, Sequence, Union, cast
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from mpqp import QCircuit
 from mpqp.core.binding import CircuitBinding
@@ -518,6 +518,11 @@ def check_job_compatibility(job: Job):
     if TYPE_CHECKING:
         assert isinstance(job.device, (IBMDevice, StaticIBMSimulatedDevice))
 
+    if job.device.is_remote() and job.circuit.is_noisy:
+        raise DeviceJobIncompatibleError(
+            f"Device {job.device} cannot simulate circuits containing NoiseModels."
+        )
+
     if job.job_type == JobType.STATE_VECTOR and not job.device.supports_state_vector():
         raise DeviceJobIncompatibleError(
             "Cannot reconstruct state vector with this device. Please use "
@@ -955,17 +960,44 @@ def run_aer(job: Job) -> Result | BatchResult:
     return result
 
 
+def _prepare_remote_ibm_circuit(job: Job, backend: BackendV2) -> QuantumCircuit:
+    """Prepare against the submitting backend, preserving compatible bound caches.
+
+    A cached ISA circuit retains its layout and parameter values. It must be
+    compatible with the selected target, including when IBM_LEAST_BUSY selects
+    a different device from the one used to populate the cache.
+    """
+    from qiskit import QuantumCircuit
+    from qiskit.transpiler import Target
+    from qiskit_ibm_runtime.utils.validations import validate_isa_circuits
+
+    if not isinstance(job.circuit, QCircuit):
+        raise TypeError("IBM circuit preparation requires a QCircuit.")
+    circuit = job.circuit
+    prepared = circuit.transpiled_for_device(
+        job.device, backend_sim=backend, values=job.values
+    )
+    assert isinstance(prepared, QuantumCircuit)
+    target = getattr(backend, "target", None)
+    if not isinstance(target, Target):
+        raise TypeError("The selected IBM backend must provide a Qiskit Target.")
+    validate_isa_circuits([prepared], target)
+    return prepared
+
+
 def _submit_remote_ibm(
     job: Job,
+    backend: BackendV2,
     qiskit_params: Optional[QiskitParams] = None,
-    *,
-    runtime_target: Union[BackendV2, Session],
+    session: Optional[Session] = None,
 ) -> tuple[str, "RuntimeJobV2"]:
     """Submits the job on the remote IBM device (quantum computer or simulator).
 
     Args:
         job: Job to be executed.
+        backend: Selected backend used for circuit preparation and direct submission.
         qiskit_params: IBM Quantum Cloud specific parameters, mainly for remote submissions.
+        session: Optional session used instead of direct backend submission.
 
     Returns:
         IBM's job id and the ``qiskit`` job itself.
@@ -979,6 +1011,7 @@ def _submit_remote_ibm(
     from qiskit_ibm_runtime import SamplerV2 as Runtime_Sampler
 
     check_job_compatibility(job)
+    runtime_target = session if session is not None else backend
 
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
@@ -1003,7 +1036,7 @@ def _submit_remote_ibm(
     if qiskit_params is None:
         qiskit_params = QiskitParams()
 
-    qiskit_circ = job.circuit.transpiled_for_device(job.device)
+    qiskit_circ = _prepare_remote_ibm_circuit(job, backend)
     runtime_options = qiskit_params.get_options()
 
     if TYPE_CHECKING:
@@ -1057,7 +1090,7 @@ def submit_remote_ibm(
     except Exception:
         pass
 
-    return _submit_remote_ibm(job, qiskit_params, runtime_target=backend)
+    return _submit_remote_ibm(job, backend, qiskit_params)
 
 
 def submit_remote_ibm_batch(
@@ -1087,6 +1120,9 @@ def submit_remote_ibm_batch(
             "Can't submit an IBM batch: job list is empty. "
             "Batch execution requires at leat one Job object"
         )
+
+    for job in jobs:
+        check_job_compatibility(job)
 
     reference_job = jobs[0]
     if TYPE_CHECKING:
@@ -1120,15 +1156,7 @@ def submit_remote_ibm_batch(
 
     for job in jobs:
         meas = job.measure
-        check_job_compatibility(job)
-
-        circuit = job.circuit
-        if not isinstance(circuit, QCircuit):
-            raise TypeError("IBM batch jobs must contain QCircuit instances.")
-        if job.values is not None:
-            circuit.bind_parameters(job.device, job.values)
-
-        qc = circuit.transpiled_for_device(job.device)
+        qc = _prepare_remote_ibm_circuit(job, backend)
         if TYPE_CHECKING:
             assert isinstance(qc, QuantumCircuit)
 
@@ -1153,6 +1181,7 @@ def submit_remote_ibm_batch(
 def submit_remote_ibm_session(
     job: Job,
     session: "Session",
+    backend: BackendV2,
     qiskit_params: Optional[QiskitParams] = None,
 ) -> tuple[str, "RuntimeJobV2"]:
     """Submit a job in an existing IBM Runtime session.
@@ -1160,13 +1189,14 @@ def submit_remote_ibm_session(
     Args:
         job: Job to submit.
         session: Session in which the job is submitted.
+        backend: The backend selected when creating or reusing the session.
         qiskit_params: IBM Runtime primitive options. The session determines
             the backend and instance.
 
     Returns:
         The job identifier and the submitted Runtime job.
     """
-    return _submit_remote_ibm(job, qiskit_params, runtime_target=session)
+    return _submit_remote_ibm(job, backend, qiskit_params, session)
 
 
 def run_remote_ibm(
@@ -1223,7 +1253,7 @@ def run_remote_ibm_session(
     backend = get_backend(job.device, instance)
     session = get_or_create_ibm_session(backend)
 
-    _, remote_job = submit_remote_ibm_session(job, session, qiskit_params)
+    _, remote_job = submit_remote_ibm_session(job, session, backend, qiskit_params)
     ibm_result = remote_job.result()
     if isinstance(job.circuit, CircuitBinding):
         return _extract_ibm_binding_results(
