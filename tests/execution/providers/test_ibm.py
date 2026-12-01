@@ -176,6 +176,7 @@ def test_ibm_batch_preserves_each_shot_count(
     monkeypatch: pytest.MonkeyPatch, shots: tuple[int, ...]
 ):
     import qiskit_ibm_runtime
+    from qiskit_ibm_runtime import EstimatorV2
 
     from mpqp.execution import ExecutionMode
     from mpqp.execution.connection import ibm_connection
@@ -399,7 +400,7 @@ def test_ibm_batch_rejects_qctrl_before_backend_lookup(
 ):
     from mpqp.execution.job import ExecutionMode
 
-    function = _FakeQctrlFunction(_FakeQctrlRun(None))
+    function = Mock()
     params = QiskitParams(qctrl_function=function)
     circuit = QCircuit([ExpectationMeasure(Observable(pZ), shots=100)])
     backend_lookup = Mock(side_effect=AssertionError("Unexpected backend lookup"))
@@ -418,7 +419,7 @@ def test_ibm_batch_rejects_qctrl_before_backend_lookup(
             ibm_provider.submit_remote_ibm_batch([job], params)
 
     backend_lookup.assert_not_called()
-    assert function.run_kwargs is None
+    function.run.assert_not_called()
 
 
 class _FakeRemoteDevice:

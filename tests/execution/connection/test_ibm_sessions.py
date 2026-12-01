@@ -1,13 +1,17 @@
 """Offline checks for IBM Runtime session ownership and reuse."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
-from qiskit_aer import AerSimulator
-from qiskit_ibm_runtime.exceptions import IBMRuntimeError
 
 from mpqp.execution.connection import ibm_connection
 from mpqp.tools.errors import IBMRemoteExecutionError
+
+if TYPE_CHECKING:
+    from qiskit_aer import AerSimulator
 
 pytestmark = pytest.mark.provider("qiskit")
 
@@ -26,6 +30,8 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def backend(
     monkeypatch: pytest.MonkeyPatch, service: object, instance: str
 ) -> AerSimulator:
+    from qiskit_aer import AerSimulator
+
     simulator = AerSimulator()
     monkeypatch.setattr(simulator, "service", service, raising=False)
     monkeypatch.setattr(simulator, "_instance", instance, raising=False)
@@ -72,6 +78,8 @@ def test_session_that_cannot_accept_jobs_is_replaced(
 def test_failed_close_keeps_session_for_retry(
     monkeypatch: pytest.MonkeyPatch, sessions: Mock
 ):
+    from qiskit_ibm_runtime.exceptions import IBMRuntimeError
+
     target = backend(monkeypatch, object(), "instance-a")
     first = ibm_connection.get_or_create_ibm_session(target)
     monkeypatch.setattr(first, "close", Mock(side_effect=IBMRuntimeError("failure")))
