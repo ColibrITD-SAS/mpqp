@@ -70,23 +70,36 @@ def prepare_run_batch_inputs(
     circuits: list[QCircuit],
     values: BatchValuesInput,
 ) -> tuple[list[QCircuit], list[Optional[BindingParameters]]]:
-    # TODO: docs
+    """Pair circuits with parameter mappings, broadcasting singleton inputs.
+
+    Args:
+        circuits: Circuits to execute in input order.
+        values: One mapping shared by all circuits, a sequence of mappings,
+            or ``None`` to use the circuits' current parameters.
+
+    Returns:
+        Equally sized lists of circuits and their parameter mappings. A single
+        circuit or a single mapping is repeated to match the other input.
+
+    Raises:
+        ValueError: If the input lengths cannot be broadcast.
+    """
 
     if values is None:
         return circuits, [None] * len(circuits)
 
     if isinstance(values, Mapping):
         return circuits, [values] * len(circuits)
-    values_list = list(values)
+    values_list: list[Optional[BindingParameters]] = list(values)
 
     if len(circuits) == 1 and len(values_list) > 1:
-        return [circuits[0] for _ in range(len(values_list))], list(values_list)
+        return [circuits[0] for _ in range(len(values_list))], values_list
 
     if len(values_list) == 1 and len(circuits) > 1:
         return circuits, [values_list[0]] * len(circuits)
 
     if len(values_list) == len(circuits):
-        return circuits, list(values_list)
+        return circuits, values_list
 
     raise ValueError(
         "In BATCH mode, number of circuits must match number of values dicts "
@@ -687,7 +700,6 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> BatchResult: ...
 
@@ -699,7 +711,6 @@ def run(
     values: Optional[BindingParameters] = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> BatchResult: ...
 
@@ -711,7 +722,6 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> BatchResult: ...
 
@@ -723,7 +733,6 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> Result: ...
 
@@ -734,27 +743,36 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> Result | BatchResult:
-    """Runs the circuit on the backend, or list of backend, provided in
-    parameter.
+    """Run circuits on one or more devices and wait for their results.
 
     If the circuit contains symbolic variables (see section :ref:`VQA` for more
-    information on them), the ``values`` parameter is used perform the necessary
+    information on them), the ``values`` parameter is used to perform the necessary
     substitutions.
 
     Args:
-        circuit: Circuit, or list of circuits, to be run.
-        device: Device, or list of devices, on which the circuit will be run.
-        values: Set of values to substitute symbolic variables. Defaults to ``{}``.
+        circuit: Circuit, sequence of circuits, or :class:`~mpqp.core.binding.CircuitBinding`
+            to execute.
+        device: Device or sequence of devices. For ordinary circuits, BATCH mode
+            requires exactly one device.
+        values: Set of values to substitute symbolic variables to retain the circuit's current
+            parameters. BATCH mode also accepts a sequence of mappings.
         display_breakpoints: If ``False``, breakpoints will be disabled. Each
             breakpoint adds an execution of the circuit(s), so you may use this
             option for performance if need be.
-        provider_params: Provider's specific parameters, mainly for remote runs
+        provider_params: Provider's specific parameters, mainly for remote runs.
+        mode: Execution mode from :class:`~mpqp.execution.job.ExecutionMode`.
+            ``None`` defaults to JOB.
 
     Returns:
-        The Result containing information about the measurement required.
+        A Result for one circuit and device; a BatchResult for BATCH mode,
+        sequences, or CircuitBinding, including a single execution.
+
+    Raises:
+        ValueError: If inputs cannot be broadcast or violate the execution mode's
+            restrictions. Remote IBM batches require observable jobs.
+        DeviceJobIncompatibleError: If the device does not support the computation.
 
     Examples:
         >>> c = QCircuit(
@@ -810,6 +828,18 @@ def run(
         >>> qp = QiskitParams(instance=ibm_instance) # doctest: +SKIP
         >>> run(c2, IBMDevice.IBM_FEZ, provider_params=qp) # doctest: +SKIP
 
+        Sweep one circuit over two parameter mappings on a local simulator:
+
+        >>> from sympy import symbols
+        >>> from mpqp.execution import ExecutionMode
+        >>> angle = symbols("angle")
+        >>> template = QCircuit([Ry(angle, 0), ExpectationMeasure(Observable(pZ))])
+        >>> sweep = run(  # doctest: +QISKIT
+        ...     template, IBMDevice.AER_SIMULATOR,
+        ...     values=({angle: 0.0}, {angle: np.pi}), mode=ExecutionMode.BATCH,
+        ... )
+        >>> np.allclose([r.expectation_values for r in sweep], [1.0, -1.0])  # doctest: +QISKIT
+        True
     """
 
     devices = flatten(device)
@@ -913,7 +943,6 @@ def submit(
     device: AvailableDevice,
     values: Optional[BindingParameters] = None,
     provider_params: Optional[ProviderParams] = None,
-    *,
     mode: Optional[ExecutionMode] = None,
 ) -> tuple[str | list[str], Job]:
     """Submit the job related to the circuit on the remote backend provided in
@@ -933,6 +962,7 @@ def submit(
         device: Remote device to which the circuit will be submitted.
         values: Values to substitute for symbolic variables. Defaults to ``{}``.
         provider_params: Provider's specific parameters for remote submissions
+        mode: Execution mode from :class:`~mpqp.execution.job.ExecutionMode`.
 
     Returns:
         The job id or ids provided by the remote device after

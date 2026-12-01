@@ -138,7 +138,6 @@ class Job:
         device: AvailableDevice,
         measurement: Optional[Measure] = None,
         values: Optional[BindingParameters] = None,
-        *,
         mode: ExecutionMode = ExecutionMode.JOB,
     ):
         self._status = JobStatus.INIT

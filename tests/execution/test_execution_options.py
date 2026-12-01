@@ -16,7 +16,7 @@ from mpqp import (
     QCircuit,
     pZ,
 )
-from mpqp.execution.providers.providers_params import AWSParams, QiskitParams
+from mpqp.execution.providers.providers_params import BraketParams, QiskitParams
 from mpqp.execution.result import Result
 from mpqp.gates import Ry
 
@@ -72,7 +72,7 @@ def test_aws_reservation_is_forwarded_through_provider_params(
     monkeypatch.setattr(
         runner, "generate_job", lambda *args, **kwargs: SimpleNamespace()
     )
-    params = AWSParams(reservation_arn="reservation")
+    params = BraketParams(reservation_arn="reservation")
     result = runner.run(
         circuit(),
         AWSDevice.BRAKET_LOCAL_SIMULATOR,
