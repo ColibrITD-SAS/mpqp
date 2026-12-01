@@ -392,6 +392,35 @@ class _FakeQctrlFunction:
         return self._run
 
 
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("public_run", [False, True])
+def test_ibm_batch_rejects_qctrl_before_backend_lookup(
+    monkeypatch: pytest.MonkeyPatch, public_run: bool
+):
+    from mpqp.execution.job import ExecutionMode
+
+    function = _FakeQctrlFunction(_FakeQctrlRun(None))
+    params = QiskitParams(qctrl_function=function)
+    circuit = QCircuit([ExpectationMeasure(Observable(pZ), shots=100)])
+    backend_lookup = Mock(side_effect=AssertionError("Unexpected backend lookup"))
+    monkeypatch.setattr(ibm_provider, "get_backend", backend_lookup)
+
+    with pytest.raises(ValueError, match="batch execution does not support Q-CTRL"):
+        if public_run:
+            run(
+                circuit,
+                IBMDevice.IBM_BRISBANE,
+                provider_params=params,
+                mode=ExecutionMode.BATCH,
+            )
+        else:
+            job = generate_job(circuit, IBMDevice.IBM_BRISBANE)
+            ibm_provider.submit_remote_ibm_batch([job], params)
+
+    backend_lookup.assert_not_called()
+    assert function.run_kwargs is None
+
+
 class _FakeRemoteDevice:
     value = "ibm_fake"
 

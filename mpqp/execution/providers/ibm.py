@@ -1106,7 +1106,7 @@ def submit_remote_ibm_batch(
         One identifier per input job and the shared submitted Runtime job.
 
     Raises:
-        ValueError: If the job list is empty.
+        ValueError: If the job list is empty or a Q-CTRL function is supplied.
         DeviceJobIncompatibleError: If a job is incompatible with its device.
 
     Note:
@@ -1120,6 +1120,9 @@ def submit_remote_ibm_batch(
             "Can't submit an IBM batch: job list is empty. "
             "Batch execution requires at leat one Job object"
         )
+
+    if qiskit_params is not None and qiskit_params.qctrl_function is not None:
+        raise ValueError("IBM batch execution does not support Q-CTRL functions.")
 
     for job in jobs:
         check_job_compatibility(job)

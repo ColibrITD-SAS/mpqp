@@ -1,7 +1,7 @@
 """Execution options shared by ordinary runs and VQA clients."""
 
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sympy import symbols
@@ -19,6 +19,9 @@ from mpqp import (
 from mpqp.execution.providers.providers_params import BraketParams, QiskitParams
 from mpqp.execution.result import Result
 from mpqp.gates import Ry
+
+if TYPE_CHECKING:
+    from typing_extensions import assert_type
 
 DEVICE = IBMDevice.AER_SIMULATOR
 theta = symbols("theta")
@@ -120,6 +123,9 @@ def test_batch_parameter_sweep_preserves_template(
         mode=ExecutionMode.BATCH,
     )
 
+    if TYPE_CHECKING:
+        assert_type(batch, Result | BatchResult)
+
     assert isinstance(batch, BatchResult)
     assert [result.expectation_values for result in batch] == pytest.approx([1.0, -1.0])
     assert all(result.job.mode == ExecutionMode.BATCH for result in batch)
@@ -128,3 +134,29 @@ def test_batch_parameter_sweep_preserves_template(
     assert run(
         template, device, values={theta: 0.0}
     ).expectation_values == pytest.approx(1.0)
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("mode_name", [None, "JOB", "BATCH"])
+def test_single_circuit_result_type(mode_name: str | None):
+    from mpqp import BatchResult, run
+    from mpqp.execution.job import ExecutionMode
+
+    mode = ExecutionMode[mode_name] if mode_name is not None else None
+    template = circuit()
+    result = run(template, DEVICE, values={theta: 0.0}, mode=mode)
+
+    if TYPE_CHECKING:
+        assert_type(result, Result | BatchResult)
+        assert_type(run(template, DEVICE), Result)
+        assert_type(run(template, DEVICE, mode=ExecutionMode.JOB), Result)
+        assert_type(run(template, DEVICE, mode=ExecutionMode.SESSION), Result)
+        assert_type(run([template], DEVICE), BatchResult)
+
+    if mode == ExecutionMode.BATCH:
+        assert isinstance(result, BatchResult)
+        assert len(result.results) == 1
+        assert result.results[0].expectation_values == pytest.approx(1.0)
+    else:
+        assert isinstance(result, Result)
+        assert result.expectation_values == pytest.approx(1.0)

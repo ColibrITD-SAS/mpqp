@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from itertools import pairwise
 from textwrap import indent
-from typing import TYPE_CHECKING, Optional, Sequence, Union, overload
+from typing import TYPE_CHECKING, Literal, Optional, Sequence, Union, overload
 
 import numpy as np
 
@@ -733,8 +733,19 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: Literal[ExecutionMode.JOB, ExecutionMode.SESSION, None] = None,
 ) -> Result: ...
+
+
+@overload
+def run(
+    circuit: QCircuit,
+    device: AvailableDevice,
+    values: BatchValuesInput = None,
+    display_breakpoints: bool = True,
+    provider_params: Optional[ProviderParams] = None,
+    mode: Optional[ExecutionMode] = None,
+) -> Result | BatchResult: ...
 
 
 def run(
@@ -771,7 +782,8 @@ def run(
 
     Raises:
         ValueError: If inputs cannot be broadcast or violate the execution mode's
-            restrictions. Remote IBM batches require observable jobs.
+            restrictions. Remote IBM batches require observable jobs and do not
+            support Q-CTRL functions.
         DeviceJobIncompatibleError: If the device does not support the computation.
 
     Examples:
