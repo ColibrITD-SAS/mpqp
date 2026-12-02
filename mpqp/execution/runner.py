@@ -982,6 +982,9 @@ def submit(
         The job id or ids provided by the remote device after
         submission and the associated MPQP job.
 
+    Raises:
+        ValueError: If BATCH is requested. Use :func:`run` for batch execution.
+
     Example:
         >>> circuit = QCircuit([H(0), CNOT(0,1), BasisMeasure([0,1], shots=10)])
         >>> job_id, job = submit(circuit, ATOSDevice.QLM_LINALG) #doctest: +SKIP
@@ -994,6 +997,11 @@ def submit(
         Unlike :func:`run`, you can only submit on one device at a time.
     """
 
+    if mode == ExecutionMode.BATCH:
+        raise ValueError(
+            "submit() does not support BATCH mode. "
+            "Use run(..., mode=ExecutionMode.BATCH) instead."
+        )
     if values is None:
         values = {}
     if not device.is_remote():
