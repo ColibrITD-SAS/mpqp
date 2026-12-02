@@ -77,7 +77,7 @@ if TYPE_CHECKING:
     from pytket import Circuit as tket_Circuit
     from qat.core.wrappers.circuit import Circuit as myQLM_Circuit
     from qiskit.circuit import QuantumCircuit
-    from qiskit_aer import AerSimulator
+    from qiskit.providers.backend import BackendV2
     from sympy import Expr
 
     from mpqp.core._keys import ObjectKey
@@ -1645,7 +1645,7 @@ class QCircuit:
         device: ATOSDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> myQLM_Circuit: ...
 
     @overload
@@ -1654,7 +1654,7 @@ class QCircuit:
         device: AWSDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> braket_Circuit: ...
 
     @overload
@@ -1663,7 +1663,7 @@ class QCircuit:
         device: GOOGLEDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> cirq_Circuit: ...
 
     @overload
@@ -1672,7 +1672,7 @@ class QCircuit:
         device: QUANTINUUMDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> tket_Circuit: ...
 
     @overload
@@ -1681,7 +1681,7 @@ class QCircuit:
         device: Union[IBMDevice, StaticIBMSimulatedDevice, AZUREDevice],
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> QuantumCircuit: ...
 
     @overload
@@ -1690,7 +1690,7 @@ class QCircuit:
         device: AvailableDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> QuantumCircuit | myQLM_Circuit | braket_Circuit | cirq_Circuit: ...
 
     def to_other_device(
@@ -1698,7 +1698,7 @@ class QCircuit:
         device: AvailableDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
-        backend_sim: Optional["AerSimulator"] = None,
+        backend_sim: Optional["BackendV2"] = None,
     ) -> QuantumCircuit | myQLM_Circuit | braket_Circuit | cirq_Circuit | tket_Circuit:
         """Transforms this circuit into the corresponding device specified
         in the ``device`` arg.
@@ -1715,7 +1715,8 @@ class QCircuit:
                 added to the output.
             native_gate_set: If ``True``, checks if every gates in the circuits are natively supported by the device.
                 For IBM's Stabilizer simulators this variable is defaulted to ``True`` since they only support a limited set of gates. For other devices, it is defaulted to ``False``.
-            backend_sim: Simulator backend for Qiskit devices.
+            backend_sim: Qiskit backend used for transpilation. Remote execution
+                passes its selected backend to avoid a second device lookup.
 
         Returns:
             The corresponding circuit in the target device.
@@ -1942,7 +1943,9 @@ class QCircuit:
                 if TYPE_CHECKING:
                     assert isinstance(device, IBMDevice)
 
-                backend = get_backend(device)
+                backend = (
+                    backend_sim if backend_sim is not None else get_backend(device)
+                )
                 pm = generate_preset_pass_manager(backend=backend, optimization_level=1)
                 qiskit_circuit = pm.run(qiskit_circuit)
             # TODO: removed with PR - Circuit Handling and PauliString Utilities #154
@@ -2374,7 +2377,12 @@ class QCircuit:
         prepared = self.transpiled_for_device(device)
         return self._transpilation_templates.get(device, prepared)
 
-    def transpiled_for_device(self, device: AvailableDevice):
+    def transpiled_for_device(
+        self,
+        device: AvailableDevice,
+        backend_sim: Optional["BackendV2"] = None,
+        values: Optional[BindingParameters] = None,
+    ):
         """Return the circuit prepared for ``device``, reusing it when available.
 
         Changes to the circuit's instructions, measurements or noise models
@@ -2385,10 +2393,22 @@ class QCircuit:
 
         Args:
             device: Device for which the circuit is prepared.
+            backend_sim: Optional Qiskit backend to use when preparing an
+                uncached circuit. Existing cached circuits are returned unchanged.
+            values: Optional parameter values applied to the original provider
+                template without modifying the cached circuit or MPQP instructions.
+                ``None`` returns the cached circuit, including any values previously
+                set with :meth:`bind_parameters`.
 
         Returns:
-            The provider-native circuit for the device.
+            The provider-native circuit for the device, bound to ``values`` when
+            supplied.
         """
+        if values is not None:
+            self.transpiled_for_device(device, backend_sim=backend_sim)
+            return self._bound_transpiled_circuit(
+                device, values, backend_sim=backend_sim
+            )
         self._validate_transpilation()
         if device in self.transpiled_circuit:
             return self.transpiled_circuit[device]
@@ -2425,6 +2445,7 @@ class QCircuit:
             self.transpiled_circuit[device] = circuit.to_other_device(
                 device,
                 skip_pre_measure=has_observable and isinstance(device, AWSDevice),
+                backend_sim=backend_sim,
             )
         prepared = self.transpiled_circuit[device]
         self._validate_transpilation()
@@ -2501,7 +2522,10 @@ class QCircuit:
         self.transpiled_circuit[device] = self._bound_transpiled_circuit(device, values)
 
     def _bound_transpiled_circuit(
-        self, device: AvailableDevice, values: BindingParameters
+        self,
+        device: AvailableDevice,
+        values: BindingParameters,
+        backend_sim: Optional["BackendV2"] = None,
     ):
         """Bind a provider template without modifying it or the MPQP circuit."""
         from sympy import Expr, Symbol
@@ -2509,7 +2533,9 @@ class QCircuit:
         if any(not isinstance(key, (str, Symbol)) for key in values) or any(
             isinstance(value, Expr) and value.free_symbols for value in values.values()
         ):
-            return self.subs(values).transpiled_for_device(device)
+            return self.subs(values).transpiled_for_device(
+                device, backend_sim=backend_sim
+            )
 
         transpiled = self._transpilation_template_for_device(device)
 
@@ -2560,4 +2586,6 @@ class QCircuit:
             )
             return bound
         else:
-            return self.subs(values).transpiled_for_device(device)
+            return self.subs(values).transpiled_for_device(
+                device, backend_sim=backend_sim
+            )
