@@ -736,14 +736,19 @@ def _submit_nexus_observable_executions(
     provider_circuits: list[tket_Circuit] = []
     observable_executions: list[tuple[int, list[int], ExecutionContext]] = []
     for prepared_execution in prepared_executions:
-        measurement_circuit_indexes: dict[str, list[int]] = {}
+        measurement_circuit_indexes: dict[tuple[tuple[str, ...], ...], list[int]] = {}
         for context in prepared_execution.contexts:
             if not isinstance(context.job.measure, ExpectationMeasure):
                 raise DeviceJobIncompatibleError(
                     "Every Quantinuum observable binding execution must use "
                     "an ExpectationMeasure."
                 )
-            measurement_key = repr(context.job.measure)
+            # Prepared executions already share targets and pre-measurement
+            # operations. Counts must also follow this measurement's group order.
+            measurement_key = tuple(
+                tuple(monomial.name for monomial in group)
+                for group in context.job.measure.get_pauli_grouping()
+            )
             group_circuit_indexes = measurement_circuit_indexes.get(measurement_key)
             if group_circuit_indexes is None:
                 group_circuits = _nexus_observable_circuits(context.job)

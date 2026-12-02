@@ -811,6 +811,57 @@ def test_nexus_observable_binding_maps_group_results():
     ]
 
 
+def test_nexus_observable_binding_distinguishes_measurements_with_same_repr():
+    measurements = [
+        ExpectationMeasure(Observable(np.array([[0.2, 0.0], [0.0, 0.0]])), shots=10),
+        ExpectationMeasure(Observable(np.array([[0.1, 0.1], [0.1, 0.1]])), shots=10),
+    ]
+    backend_results: list[BackendResult] = []
+
+    def submit_observable_binding(
+        job: Job,
+        circuits: list[tket_Circuit],
+        _n_shots: int | list[int] | list[None],
+        parameter_bindings: list[tuple[int, BindingParameters | None]],
+        **_kwargs: object,
+    ) -> SimpleNamespace:
+        for circuit_index, _ in parameter_bindings:
+            has_basis_change = any(
+                command.op.type.name == "H"
+                for command in circuits[circuit_index].get_commands()
+            )
+            counts = (
+                Counter({(0,): 5, (1,): 5}) if has_basis_change else Counter({(0,): 10})
+            )
+            backend_result = MagicMock()
+            backend_result.get_counts.return_value = counts
+            backend_results.append(backend_result)
+        return _mock_nexus_binding_submission(job, circuits)
+
+    with (
+        np.printoptions(precision=0, suppress=True),
+        patch.object(
+            quantinuum_provider,
+            "submit_tket_circuits_to_nexus",
+            side_effect=submit_observable_binding,
+        ),
+        patch.object(
+            quantinuum_provider,
+            "fetch_nexus_results",
+            return_value=backend_results,
+        ),
+        pytest.warns(UserWarning, match="one sample circuit per Pauli group"),
+    ):
+        assert repr(measurements[0]) == repr(measurements[1])
+        batch = run(
+            CircuitBinding(QCircuit(1), measurements=measurements),
+            QUANTINUUMDevice.NEXUS_AER_SIMULATOR,
+        )
+
+    # On |0>, these matrices have expectations 0.2 and 0.1, respectively.
+    assert [result.expectation_values for result in batch] == pytest.approx([0.2, 0.1])
+
+
 @pytest.mark.parametrize(
     ("measurement", "message"),
     [
