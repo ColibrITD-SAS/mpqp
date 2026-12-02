@@ -122,5 +122,6 @@ jobs:
       - name: Run offline MIMIQ tests and doctests
         run: >-
           python -m pytest tests/translation/test_mimiq_translation.py
-          tests/execution/test_mimiq_local.py tests/test_doc.py
+          tests/execution/test_mimiq_local.py tests/execution/connection/test_mimiq_connection.py
+          tests/execution/connection/test_setup_connections.py tests/test_doc.py
           -k mimiq --providers mimiq
