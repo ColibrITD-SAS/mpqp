@@ -2306,6 +2306,40 @@ def test_mimiq_translation_rejects_zero_qubits():
         QCircuit(0).to_other_language(Language.MIMIQ)
 
 
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('skip_pre_measure', [False, True])
+def test_mimiq_translation_can_omit_expectation_measurement(skip_pre_measure: bool):
+    import mimiqcircuits as mc
+
+    from tests._translation import mimiq_circuit_unitary
+
+    measurement = ExpectationMeasure(Observable([1.0, -1.0, -1.0, 1.0]), [1, 0])
+    circuit = QCircuit([H(0), measurement])
+    original = deepcopy(circuit)
+    translated = circuit.to_other_language(
+        Language.MIMIQ,
+        skip_measurements=True,
+        skip_pre_measure=skip_pre_measure,
+    )
+    expected = QCircuit([H(0)] if skip_pre_measure else [H(0), SWAP(0, 1)], nb_qubits=2)
+
+    np.testing.assert_allclose(
+        mimiq_circuit_unitary(translated, 2),
+        reference_unitary(expected),
+        atol=1e-12,
+        rtol=1e-12,
+    )
+    assert not any(isinstance(i.operation, mc.Measure) for i in translated)
+    assert circuit == original
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_translation_rejects_unskipped_expectation_measurement():
+    circuit = QCircuit([H(0), ExpectationMeasure(Observable([1.0, -1.0]))])
+    with pytest.raises(NotImplementedError, match='BasisMeasure only'):
+        circuit.to_other_language(Language.MIMIQ)
+
+
 @pytest.mark.parametrize('language', NATIVE_LANGUAGES)
 def test_translation_keeps_measurements_terminal(language: Language):
     flags = translation_measurement_flags(

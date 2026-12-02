@@ -72,7 +72,9 @@ def mpqp_to_mimiq(
     Args:
         circuit: Circuit to translate.
         skip_pre_measure: Omit basis changes preceding measurements.
-        skip_measurements: Omit final measurement operations.
+        skip_measurements: Omit final measurement operations, including
+            unsupported measurement types. Pre-measurement gates are retained
+            unless ``skip_pre_measure`` is also true.
 
     Returns:
         A native MIMIQ circuit.
@@ -119,12 +121,12 @@ def mpqp_to_mimiq(
         translated.push(mc.GateID(), circuit.nb_qubits - 1)
 
     for measurement in circuit.measurements:
-        if not isinstance(measurement, BasisMeasure):
-            raise NotImplementedError('MIMIQ currently supports BasisMeasure only.')
         if not skip_pre_measure:
             for gate in measurement.pre_measure:
                 _push_gate(translated, gate, gate_set)
         if not skip_measurements:
+            if not isinstance(measurement, BasisMeasure):
+                raise NotImplementedError('MIMIQ currently supports BasisMeasure only.')
             if measurement.c_targets is None:
                 raise ValueError(
                     'Measurement classical targets have not been resolved.'
