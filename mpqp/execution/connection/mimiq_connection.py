@@ -3,17 +3,35 @@
 from __future__ import annotations
 
 from functools import lru_cache, partial
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Protocol, cast
+
 from mpqp.environment.env_manager import get_env_variable, save_env_variable
+
+if TYPE_CHECKING:
+    from mimiqcircuits import Circuit, QCSResults
+
+
+class _MimiqRequestInfo(Protocol):
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def status(self) -> str: ...
 
 
 class _MimiqConnection(Protocol):
-    """SDK account methods used by the setup helpers."""
+    """The SDK's dynamically forwarded cloud methods used by this provider."""
 
     def connect(self) -> object: ...
     def savetoken(self, filepath: str) -> object: ...
     def loadtoken(self, filepath: str) -> object: ...
+    def submit(self, circuit: Circuit, **kwargs: Any) -> str: ...
+    def get_result(self, job_id: str) -> QCSResults: ...
+    def get_inputs(self, job_id: str) -> tuple[list[Circuit], dict[str, Any]]: ...
+    def requestInfo(self, job_id: str) -> _MimiqRequestInfo: ...
+    def requests(self, **kwargs: Any) -> Iterable[_MimiqRequestInfo]: ...
 
 
 def _token_path() -> Path:
@@ -155,3 +173,13 @@ def get_mimiq_connection() -> _MimiqConnection:
             'MIMIQ authentication failed. Run setup_mimiq_account() again.'
         ) from error
     return connection
+
+
+def get_all_job_ids() -> list[str]:
+    """Return execution IDs for a configured MIMIQ account, or an empty list."""
+    if (
+        get_env_variable('MIMIQ_CONFIGURED') != 'True'
+        or find_spec("mimiqcircuits") is None
+    ):
+        return []
+    return [info.id for info in get_mimiq_connection().requests()]

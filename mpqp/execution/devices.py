@@ -9,7 +9,8 @@ Each supported provider has its available devices listed as these enums:
 - :class:`AWSDevice`,
 - :class:`GOOGLEDevice`,
 - :class:`AZUREDevice`,
-- :class:`QUANTINUUMDevice`.
+- :class:`QUANTINUUMDevice`,
+- :class:`MIMIQDevice`.
 
 Not all combinations of :class:`AvailableDevice` and
 :class:`~mpqp.execution.job.JobType` are possible. Here is the list of
@@ -713,14 +714,21 @@ class QUANTINUUMDevice(AvailableDevice):
 
 
 class MIMIQDevice(AvailableDevice):
-    """Local MIMIQ statevector simulation through Exaqt.
+    """Local and cloud MIMIQ simulators.
 
-    Supports noiseless basis sampling and complete statevectors without an
-    account. General observable jobs and MPQP noise models are unsupported.
-    Install ``mpqp[mimiq]`` to use this device.
+    All devices support noiseless basis sampling. ``LOCAL_STATEVECTOR`` uses
+    Exaqt without an account and also returns complete statevectors, including
+    zero-shot basis measurements. Cloud devices support sampling only. General
+    observable jobs and MPQP noise models are not supported.
+
+    MPS sampling may involve truncation; use
+    :class:`~mpqp.execution.providers.providers_params.MimiqParams` to set its
+    bond dimension. Install ``mpqp[mimiq]`` for local and cloud execution.
     """
 
     LOCAL_STATEVECTOR = "local-statevector"
+    CLOUD_STATEVECTOR = "cloud-statevector"
+    CLOUD_MPS = "cloud-mps"
 
     def is_remote(self) -> bool:
         return self != MIMIQDevice.LOCAL_STATEVECTOR

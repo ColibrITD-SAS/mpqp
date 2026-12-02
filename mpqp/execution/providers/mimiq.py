@@ -1,29 +1,50 @@
-"""Execution on the local MIMIQ Exaqt simulator.
+"""Execution on local and cloud MIMIQ simulators.
 
-Install ``mpqp[mimiq]`` and use ``LOCAL_STATEVECTOR`` without an account. Both
-samples and complete statevectors follow MPQP qubit order:
+For offline execution, install ``mpqp[mimiq]`` and select
+:attr:`~mpqp.execution.devices.MIMIQDevice.LOCAL_STATEVECTOR`. No account is
+required. Both basis sampling and complete statevectors use MPQP qubit order:
 
     >>> from mpqp import MIMIQDevice, QCircuit, X, run
     >>> result = run(QCircuit([X(0)], nb_qubits=2), MIMIQDevice.LOCAL_STATEVECTOR) # doctest: +MIMIQ
     >>> result.amplitudes # doctest: +MIMIQ
     array([0.+0.j, 0.+0.j, 1.+0.j, 0.+0.j])
 
-General observable jobs and MPQP noise models are not supported.
+For cloud execution, install ``mpqp[mimiq]`` and run ``setup_connections``,
+then choose MIMIQ and your cloud platform. Alternatively, call
+:func:`~mpqp.execution.connection.mimiq_connection.setup_mimiq_account` once
+(defaulting to MIMIQ V2).
+Use ``CLOUD_STATEVECTOR`` or ``CLOUD_MPS`` with :func:`~mpqp.execution.runner.run`,
+or submit a job and retrieve it later:
+
+    >>> from mpqp import BasisMeasure, MIMIQDevice, QCircuit, X, get_remote_result, submit
+    >>> circuit = QCircuit([X(0), BasisMeasure(shots=16)])
+    >>> job_id, job = submit(circuit, MIMIQDevice.CLOUD_MPS) # doctest: +SKIP
+    >>> result = get_remote_result(job) # doctest: +SKIP
+
+Sample bitstrings follow ``BasisMeasure.targets`` in their declared order,
+independently of the classical register indices. Complete statevectors are
+available locally. Cloud statevectors, general observable jobs, and MPQP noise
+models are not supported. The MPS bond dimension controls the accuracy/cost
+tradeoff; results with a reported fidelity estimate
+below one emit a truncation warning.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from warnings import warn
+
 import numpy as np
+
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.measurement import BasisMeasure
+from mpqp.execution.connection.mimiq_connection import get_mimiq_connection
 from mpqp.execution.devices import MIMIQDevice
 from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import MimiqParams
 from mpqp.execution.result import Result, Sample, StateVector
-from mpqp.tools.errors import DeviceJobIncompatibleError
+from mpqp.tools.errors import DeviceJobIncompatibleError, RemoteExecutionError
 
 if TYPE_CHECKING:
     from mimiqcircuits import Circuit, QCSResults
@@ -133,4 +154,134 @@ def run_mimiq(job: Job, params: Optional[MimiqParams] = None) -> Result:
         DeviceJobIncompatibleError: If the requested job type is unsupported.
         ModuleNotFoundError: If Exaqt is unavailable for local execution.
     """
-    return _run_local(job, params or MimiqParams())
+    if not job.device.is_remote():
+        return _run_local(job, params or MimiqParams())
+    job_id, _ = submit_mimiq(job, params)
+    return get_result_from_mimiq_job_id(job_id, job=job)
+
+
+def submit_mimiq(job: Job, params: Optional[MimiqParams] = None) -> tuple[str, Job]:
+    """Submit a cloud sampling job without waiting for its result.
+
+    Args:
+        job: Cloud sampling job to submit.
+        params: Cloud simulator settings, or defaults.
+
+    Returns:
+        The persistent execution ID and associated job.
+
+    Raises:
+        RemoteExecutionError: If the selected device is local.
+    """
+    if not job.device.is_remote():
+        raise RemoteExecutionError('MIMIQ cloud submission requires a remote device.')
+    params = params or MimiqParams()
+    translated = _prepare(job)
+    measure = job.measure
+    if not isinstance(measure, BasisMeasure):
+        raise ValueError("MIMIQ cloud execution requires a BasisMeasure.")
+    if measure.shots > 65536:
+        raise ValueError('MIMIQ cloud sampling supports at most 65536 shots per job.')
+    options: dict[str, Any] = {
+        'algorithm': 'mps' if job.device == MIMIQDevice.CLOUD_MPS else 'statevector',
+        'nsamples': measure.shots,
+        'timelimit': params.timelimit,
+    }
+    if params.seed is not None:
+        options['seed'] = params.seed
+    if job.device == MIMIQDevice.CLOUD_MPS:
+        options.update(bonddim=params.bonddim, entdim=params.entdim)
+    job_id = get_mimiq_connection().submit(translated, **options)
+    if not job_id:
+        raise RemoteExecutionError('MIMIQ did not return a valid execution ID.')
+    job.id = job_id
+    job.status = JobStatus.QUEUED
+    return job_id, job
+
+
+def get_mimiq_job_status(job_id: str) -> JobStatus:
+    """Return the status of an existing MIMIQ cloud execution."""
+    status = get_mimiq_connection().requestInfo(job_id).status
+    states = {
+        'NEW': JobStatus.QUEUED,
+        'RUNNING': JobStatus.RUNNING,
+        'DONE': JobStatus.DONE,
+        'ERROR': JobStatus.ERROR,
+        'CANCELED': JobStatus.CANCELLED,
+    }
+    if status not in states:
+        raise RemoteExecutionError(f'Unrecognized MIMIQ job status: {status}.')
+    return states[status]
+
+
+def _recover_job(job_id: str, device: MIMIQDevice) -> Job:
+    import mimiqcircuits as mc
+
+    from mpqp.gates import CustomControlledGate, CustomGate
+
+    circuits, parameters = get_mimiq_connection().get_inputs(job_id)
+    if len(circuits) != 1:
+        raise NotImplementedError(
+            'MIMIQ retrieval requires a single circuit execution.'
+        )
+    source = circuits[0]
+    circuit = QCircuit(source.num_qubits())
+    targets: list[int] = []
+    c_targets: list[int] = []
+    for instruction in source:
+        op, qubits = instruction.operation, list(instruction.qubits)
+        if isinstance(op, mc.Measure):
+            targets.extend(qubits)
+            c_targets.extend(instruction.bits)
+        elif isinstance(op, mc.Barrier):
+            continue
+        elif isinstance(op, mc.Gate):
+            if targets:
+                raise NotImplementedError(
+                    'Cannot recover a MIMIQ circuit with mid-circuit measurements.'
+                )
+            controls = op.num_controls if isinstance(op, mc.Control) else 0
+            operation = op.op if isinstance(op, mc.Control) else op
+            assert operation is not None
+            matrix = operation.matrix
+            if callable(matrix):
+                matrix = matrix()
+            gate = CustomGate(
+                np.asarray(matrix.tolist(), dtype=np.complex128), qubits[controls:]
+            )
+            circuit.add(
+                CustomControlledGate(qubits[:controls], gate) if controls else gate
+            )
+        else:
+            raise NotImplementedError(
+                f'Cannot recover MIMIQ operation {type(op).__name__}.'
+            )
+    if not targets:
+        raise NotImplementedError(
+            'MIMIQ retrieval currently supports sampling executions only.'
+        )
+    circuit.add(BasisMeasure(targets, c_targets=c_targets, shots=parameters['samples']))
+    job = Job(JobType.SAMPLE, circuit, device)
+    job.id = job_id
+    return job
+
+
+def get_result_from_mimiq_job_id(
+    job_id: str, job: Optional[Job] = None, device: Optional[MIMIQDevice] = None
+) -> Result:
+    """Retrieve a cloud result using its original job or its ID and device.
+
+    Args:
+        job_id: Persistent MIMIQ execution ID.
+        job: Original job, when available, preserving its circuit metadata.
+        device: Cloud device, required when the original job is unavailable.
+
+    Returns:
+        The completed MPQP sampling result.
+    """
+    if job is None:
+        if device is None or not device.is_remote():
+            raise ValueError('Provide the MIMIQ cloud device when retrieving by ID.')
+        job = _recover_job(job_id, device)
+    raw = get_mimiq_connection().get_result(job_id)
+    return _extract_samples(raw, job)
