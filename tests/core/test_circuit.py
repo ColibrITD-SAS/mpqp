@@ -2340,6 +2340,36 @@ def test_mimiq_translation_rejects_unskipped_expectation_measurement():
         circuit.to_other_language(Language.MIMIQ)
 
 
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('target_bit', [None, 0, 3])
+@pytest.mark.parametrize('skip_measurements', [False, True])
+def test_mimiq_translation_preserves_classical_width(
+    target_bit: Optional[int], skip_measurements: bool
+):
+    import mimiqcircuits as mc
+
+    circuit = QCircuit([H(0)], nb_cbits=4)
+    if target_bit is not None:
+        circuit.add(BasisMeasure([0], [target_bit], shots=16))
+    original = deepcopy(circuit)
+    translated = circuit.to_other_language(
+        Language.MIMIQ, skip_measurements=skip_measurements
+    )
+    assert translated.num_bits() == 4
+    measurements = [i for i in translated if isinstance(i.operation, mc.Measure)]
+    expected_targets = (
+        [] if skip_measurements or target_bit is None else [((0,), (target_bit,))]
+    )
+    assert [(i.qubits, i.bits) for i in measurements] == expected_targets
+    measured_bits = {bit for i in measurements for bit in i.bits}
+    assert all(
+        measured_bits.isdisjoint(i.bits)
+        for i in translated
+        if not isinstance(i.operation, mc.Measure)
+    )
+    assert circuit == original
+
+
 @pytest.mark.parametrize('language', NATIVE_LANGUAGES)
 def test_translation_keeps_measurements_terminal(language: Language):
     flags = translation_measurement_flags(

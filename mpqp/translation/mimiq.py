@@ -67,7 +67,8 @@ def mpqp_to_mimiq(
 
     Gates and measurement targets keep their MPQP qubit indices. Global phase
     and unused qubits are preserved. Classical measurements are written to
-    the registers selected by ``c_targets``.
+    the registers selected by ``c_targets``. The declared classical register
+    width is preserved even when measurements are omitted.
 
     Args:
         circuit: Circuit to translate.
@@ -133,4 +134,7 @@ def mpqp_to_mimiq(
                 )
             for qubit, bit in zip(measurement.targets, measurement.c_targets):
                 translated.push(mc.Measure(), qubit, bit)
+    if translated.num_bits() < circuit.nb_cbits:
+        # Retain trailing unused bits without overwriting any measured value.
+        translated.push(mc.SetBit0(), circuit.nb_cbits - 1)
     return translated
