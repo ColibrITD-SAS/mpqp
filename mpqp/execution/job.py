@@ -179,6 +179,8 @@ class Job:
     @staticmethod
     def validate_mode(mode: ExecutionMode, device: AvailableDevice) -> ExecutionMode:
         """Reject invalid modes and unsupported SESSION devices."""
+        if type(mode) is not ExecutionMode:
+            raise TypeError("mode must be an ExecutionMode.")
         if mode == ExecutionMode.SESSION and (
             not isinstance(device, IBMDevice) or not device.is_remote()
         ):
