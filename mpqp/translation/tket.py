@@ -356,7 +356,7 @@ def translate_binding_execution_groups(
                 skip_measurements=job_type == JobType.STATE_VECTOR,
             )
         else:
-            tket_circuit = execution_group.original_circuit.transpiled_for_device(
+            tket_circuit = execution_group.original_circuit._transpilation_template_for_device(  # pyright: ignore[reportPrivateUsage]
                 device
             )
             if TYPE_CHECKING:

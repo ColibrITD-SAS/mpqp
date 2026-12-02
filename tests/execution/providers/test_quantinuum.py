@@ -337,6 +337,30 @@ def test_local_tket_binding_handles_compilation_error():
     assert job.status_message == "compilation failed"
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
+        QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
+    ],
+)
+def test_state_vector_binding_uses_its_values_after_direct_binding(
+    device: QUANTINUUMDevice,
+):
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    circuit.bind_parameters(device, {theta: 0.0})
+    binding = CircuitBinding(circuit, values=[{theta: 0.0}, {theta: np.pi}])
+
+    batch = run(binding, device)
+
+    assert np.array([result.probabilities for result in batch]) == pytest.approx(
+        np.array([[1.0, 0.0], [0.0, 1.0]])
+    )
+    assert run(circuit, device).probabilities == pytest.approx([1.0, 0.0])
+    assert circuit.variables() == {theta}
+
+
 def test_local_tket_binding_with_different_circuit_sizes():
     binding = CircuitBinding(
         [
