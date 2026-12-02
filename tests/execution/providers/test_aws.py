@@ -783,3 +783,19 @@ def remote_braket_execution_binds_task_arn():
 
 if "--long-costly" in sys.argv:
     test_remote_braket_execution_binds_task_arn = remote_braket_execution_binds_task_arn
+
+
+@pytest.mark.provider("braket")
+def test_braket_binding_preserves_global_phase():
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    circuit.input_g_phase = 0.43
+    binding = CircuitBinding(circuit, values=[{theta: 0.0}, {theta: 0.7}])
+
+    results = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    assert isinstance(results, BatchResult)
+    assert len(results.results) == 2
+    for result, angle in zip(results.results, [0.0, 0.7]):
+        expected = np.exp(0.43j) * np.array([np.cos(angle / 2), np.sin(angle / 2)])
+        np.testing.assert_allclose(result.state_vector.vector, expected, atol=1e-10)

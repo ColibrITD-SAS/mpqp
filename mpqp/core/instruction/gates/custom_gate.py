@@ -96,6 +96,11 @@ class CustomGate(Gate):
         qiskit_parameters: Optional[set["Parameter"]] = None,
         printing: bool = False,
     ):
+        if language == Language.MIMIQ:
+            import numpy as np
+            from mimiqcircuits import GateCustom
+
+            return GateCustom(np.asarray(self.to_canonical_matrix()))
         if language == Language.QISKIT:
             from qiskit.circuit.library import UnitaryGate
             from sympy import Expr

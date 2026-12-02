@@ -1274,21 +1274,38 @@ def test_validity_optim_ideal_multi_diag_obs_and_regular_run(
         (rand_unitary_matrix(8), 10),
     ],
 )
-@pytest.mark.provider("qiskit", "cirq", "braket", "myqlm", "quantinuum")
-def test_global_phase_statevector(matrix: Matrix, gphase: float):
-    from itertools import pairwise
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(IBMDevice.AER_SIMULATOR, marks=pytest.mark.provider("qiskit")),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+        pytest.param(ATOSDevice.MYQLM_PYLINALG, marks=pytest.mark.provider("myqlm")),
+        pytest.param(
+            QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
+        pytest.param(
+            QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
+    ],
+)
+def test_global_phase_statevector(
+    matrix: Matrix, gphase: float, device: AvailableDevice
+):
     from math import log2
 
     circuit = QCircuit([CustomGate(matrix, list(range(int(log2(len(matrix))))))])
     circuit.input_g_phase = gphase
-    devices = [
-        IBMDevice.AER_SIMULATOR,
-        GOOGLEDevice.CIRQ_LOCAL_SIMULATOR,
-        AWSDevice.BRAKET_LOCAL_SIMULATOR,
-        ATOSDevice.MYQLM_PYLINALG,
-        QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
-        QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
-    ]
-    results = run(circuit, devices)
-    for result_1, result_2 in pairwise(results.results):
-        assert matrix_eq(result_1.state_vector.vector, result_2.state_vector.vector)
+    result = run(circuit, device)
+    np.testing.assert_allclose(
+        result.state_vector.vector,
+        np.exp(1j * gphase) * matrix[:, 0],
+        rtol=rtol,
+        atol=atol,
+    )

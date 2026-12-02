@@ -73,6 +73,7 @@ from mpqp.tools.maths import matrix_eq
 if TYPE_CHECKING:
     from braket.circuits import Circuit as braket_Circuit
     from cirq.circuits.circuit import Circuit as cirq_Circuit
+    from mimiqcircuits import Circuit as MimiqCircuit
     from pytket import Circuit as tket_Circuit
     from qat.core.wrappers.circuit import Circuit as myQLM_Circuit
     from qiskit.circuit import QuantumCircuit
@@ -217,6 +218,7 @@ class QCircuit:
                 myQLM_Circuit,
                 QuantumCircuit,
                 tket_Circuit,
+                MimiqCircuit,
             ],
         ] = {}
         """A pre-transpiled circuit to skip repeated transpilation when running 
@@ -1465,6 +1467,15 @@ class QCircuit:
     @overload
     def to_other_language(
         self,
+        language: Literal[Language.MIMIQ],
+        skip_pre_measure: bool = False,
+        skip_measurements: bool = False,
+        printing: bool = False,
+    ) -> MimiqCircuit: ...
+
+    @overload
+    def to_other_language(
+        self,
         language: Language,
         skip_pre_measure: bool = False,
         skip_measurements: bool = False,
@@ -1475,6 +1486,7 @@ class QCircuit:
         | braket_Circuit
         | cirq_Circuit
         | tket_Circuit
+        | MimiqCircuit
         | str
     ): ...
 
@@ -1490,6 +1502,7 @@ class QCircuit:
         | braket_Circuit
         | cirq_Circuit
         | tket_Circuit
+        | MimiqCircuit
         | str
     ):
         """Transforms this circuit into the corresponding circuit in the language
@@ -1569,6 +1582,11 @@ class QCircuit:
 
             return mpqp_to_qiskit(self, skip_pre_measure, skip_measurements, printing)
 
+        elif language == Language.MIMIQ:
+            from mpqp.translation.mimiq import mpqp_to_mimiq
+
+            return mpqp_to_mimiq(self, skip_pre_measure, skip_measurements)
+
         elif language == Language.MY_QLM:
             qasm2_code = self.to_other_language(
                 Language.QASM2,
@@ -1583,7 +1601,7 @@ class QCircuit:
         elif language == Language.BRAKET:
             from mpqp.translation.braket import mpqp_to_braket
 
-            return mpqp_to_braket(self, skip_pre_measure)
+            return mpqp_to_braket(self, skip_pre_measure, skip_measurements)
 
         elif language == Language.CIRQ:
             from mpqp.translation.cirq import mpqp_to_cirq
