@@ -135,3 +135,23 @@ class QuantinuumParams(ProviderParams):
     ):
         self.optimisation_level = optimisation_level
         self.commutation_strategy = commutation_strategy
+
+
+class MimiqParams(ProviderParams):
+    """Settings for the local MIMIQ simulator.
+
+    Args:
+        seed: Nonnegative random seed smaller than ``2**63``, or ``None``.
+
+    Raises:
+        TypeError: If the seed is not an integer or ``None``.
+        ValueError: If the seed is outside its supported range.
+    """
+
+    def __init__(self, seed: Optional[int] = None):
+        if seed is not None:
+            if type(seed) is not int:
+                raise TypeError('seed must be an integer.')
+            if not 0 <= seed < 2**63:
+                raise ValueError('seed is outside its supported range.')
+        self.seed = seed
