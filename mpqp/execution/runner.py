@@ -797,6 +797,7 @@ def submit(
     For Quantinuum CircuitBinding and observable submissions, retrieve the
     result with the returned MPQP job: ``get_remote_result(job)``. The job ID
     alone does not contain enough information for MPQP to rebuild these results.
+    Quantinuum circuit-binding submissions reject caller-supplied noise models.
 
     If the circuit contains symbolic variables (see section :ref:`VQA` for more
     information), the ``values`` parameter is used perform the necessary

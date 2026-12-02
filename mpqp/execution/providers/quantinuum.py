@@ -665,7 +665,12 @@ def submit_nexus_circuit_binding(
     job: Job,
     provider_params: Optional[QuantinuumParams] = None,
 ) -> tuple[str, "ExecuteJobRef"]:
-    """Submit a Quantinuum circuit binding without waiting for its results."""
+    """Submit a Quantinuum circuit binding without waiting for its results.
+
+    Raises:
+        DeviceJobIncompatibleError: If the device is not a remote Quantinuum
+            device or the binding contains caller-supplied noise models.
+    """
     if not isinstance(job.circuit, CircuitBinding):
         raise TypeError(
             "`job.circuit` must be a `CircuitBinding`, "
@@ -678,6 +683,10 @@ def submit_nexus_circuit_binding(
         )
 
     try:
+        if job.circuit.is_noisy:
+            raise DeviceJobIncompatibleError(
+                "Quantinuum CircuitBinding submission does not support noise models."
+            )
         prepared_executions = prepare_binding_execution_groups(
             job.circuit,
             job.device,

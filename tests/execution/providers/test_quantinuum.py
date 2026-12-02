@@ -19,6 +19,7 @@ from mpqp import (
     BasisMeasure,
     BindingMode,
     CircuitBinding,
+    Depolarizing,
     ExpectationMeasure,
     H,
     IBMDevice,
@@ -464,6 +465,39 @@ def test_nexus_sample_binding_submits_all_circuits_together():
         "nexus-binding-id",
         "nexus-binding-id",
     ]
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        QUANTINUUMDevice.NEXUS_AER_SIMULATOR,
+        QUANTINUUMDevice.H1_EMULATOR,
+    ],
+)
+def test_nexus_rejects_noisy_bindings_before_preparation(device: QUANTINUUMDevice):
+    binding = CircuitBinding(
+        QCircuit([H(0)]),
+        measurements=BasisMeasure(shots=10),
+        noises=[Depolarizing(0.3)],
+    )
+
+    with (
+        patch.object(
+            quantinuum_provider, "prepare_binding_execution_groups"
+        ) as prepare,
+        patch.object(
+            quantinuum_provider,
+            "submit_tket_circuits_to_nexus",
+            side_effect=_mock_nexus_binding_submission,
+        ) as send,
+        pytest.raises(
+            DeviceJobIncompatibleError, match="does not support noise models"
+        ),
+    ):
+        submit(binding, device)
+
+    prepare.assert_not_called()
+    send.assert_not_called()
 
 
 def test_nexus_parameterized_binding_compiles_once_and_binds_each_execution():
