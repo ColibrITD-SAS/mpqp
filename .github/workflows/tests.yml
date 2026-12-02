@@ -121,6 +121,7 @@ jobs:
         run: pip install ".[mimiq]" pytest
       - name: Run offline MIMIQ tests and doctests
         run: >-
-          python -m pytest tests/translation/test_mimiq_translation.py
-          tests/execution/test_mimiq_local.py tests/test_doc.py
-          -k mimiq --providers mimiq
+          python -m pytest tests/core/instruction/gates tests/core/test_circuit.py
+          tests/execution/providers/test_mimiq.py tests/execution/test_validity.py
+          tests/test_provider_selection.py
+          tests/test_doc.py -k mimiq --providers mimiq
