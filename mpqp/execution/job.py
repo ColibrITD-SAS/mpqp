@@ -110,7 +110,11 @@ class Job:
         device: Device (simulator, quantum computer) on which we want to execute
             the job.
         measure: Object representing the measure to perform.
-        mode: Remote execution mode (JOB(single), BATCH(batch/params) and SESSION(IBM Runtime Session)).
+        mode: Execution mode, defaulting to JOB. SESSION requires a remote IBM backend.
+
+    Raises:
+        TypeError: If mode is not an ExecutionMode.
+        ValueError: If SESSION is requested for an unsupported device.
 
     Examples:
         >>> circuit = QCircuit(3)
@@ -148,7 +152,7 @@ class Job:
         """See parameter description."""
         self.device = device
         """See parameter description."""
-        self.mode = mode
+        self.mode = self.validate_mode(mode, device)
         """See parameter description."""
         self.id: Optional[str | list[str]] = None
         """Contains the job id or ids assigned by the execution provider. It can
@@ -171,6 +175,15 @@ class Job:
 
         self.values = values
         """Store parameters in case the original circuit was parametrized."""
+
+    @staticmethod
+    def validate_mode(mode: ExecutionMode, device: AvailableDevice) -> ExecutionMode:
+        """Reject invalid modes and unsupported SESSION devices."""
+        if mode == ExecutionMode.SESSION and (
+            not isinstance(device, IBMDevice) or not device.is_remote()
+        ):
+            raise ValueError("SESSION mode requires a remote IBM backend.")
+        return mode
 
     def _get_binding_executions(self) -> list[BindingExecution]:
         """Use the plan prepared for this run, or resolve a directly supplied job."""

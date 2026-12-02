@@ -1258,6 +1258,7 @@ def run_remote_ibm_session(
 
     _, remote_job = submit_remote_ibm_session(job, session, backend, qiskit_params)
     ibm_result = remote_job.result()
+    job.status = JobStatus.DONE
     if isinstance(job.circuit, CircuitBinding):
         return _extract_ibm_binding_results(
             ibm_result, _prepare_ibm_binding(job), job.device
@@ -1273,6 +1274,8 @@ def run_remote_ibm_batch(
 ) -> BatchResult:
     _, remote_job = submit_remote_ibm_batch(jobs, qiskit_params)
     ibm_batch_results = remote_job.result()
+    for job in jobs:
+        job.status = JobStatus.DONE
 
     mpqp_batch_results = []
     for job, res in zip(jobs, ibm_batch_results):

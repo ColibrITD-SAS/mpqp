@@ -68,7 +68,7 @@ def test_status_with_multiple_remote_job_ids(
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
 def test_job_repr_round_trip_preserves_mode(mode: ExecutionMode):
-    job = Job(JobType.STATE_VECTOR, QCircuit(1), IBMDevice.AER_SIMULATOR, mode=mode)
+    job = Job(JobType.STATE_VECTOR, QCircuit(1), IBMDevice.IBM_BRISBANE, mode=mode)
     restored = eval(
         repr(job),
         {
@@ -81,3 +81,11 @@ def test_job_repr_round_trip_preserves_mode(mode: ExecutionMode):
     )
     assert restored == job
     assert restored.mode is mode
+
+
+@pytest.mark.parametrize(
+    "device", [IBMDevice.AER_SIMULATOR, AWSDevice.BRAKET_SV1_SIMULATOR]
+)
+def test_job_rejects_session_for_unsupported_device(device: IBMDevice | AWSDevice):
+    with pytest.raises(ValueError, match="SESSION mode requires a remote IBM backend"):
+        Job(JobType.STATE_VECTOR, QCircuit(1), device, mode=ExecutionMode.SESSION)

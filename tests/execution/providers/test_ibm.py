@@ -155,6 +155,7 @@ def test_ibm_session_preserves_instance_and_options(
         else:
             assert result.counts == [shots, 0]
         job = result.job
+        assert job.status == JobStatus.DONE
     assert job.id == "session-job"
     assert job.mode == ExecutionMode.SESSION
     backend_lookup.assert_called_once_with(device, "requested-instance")
@@ -228,6 +229,7 @@ def test_ibm_batch_preserves_each_shot_count(
     )
     assert batch[0].job.id is not None
     assert all(result.job.id == batch[0].job.id for result in batch)
+    assert all(result.job.status == JobStatus.DONE for result in batch)
     assert len(estimators) == 1
     twirling = getattr(estimators[0].options, "twirling")
     assert twirling.enable_gates is False
@@ -366,6 +368,31 @@ def test_ibm_batch_rejects_cache_for_incompatible_backend(
     with pytest.raises(IBMInputValueError):
         run(circuit, device, mode=ExecutionMode.BATCH)
     factory.return_value.run.assert_not_called()
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("session", [False, True])
+def test_failed_ibm_result_does_not_mark_jobs_done(
+    monkeypatch: pytest.MonkeyPatch, session: bool
+):
+    from mpqp.execution.connection import ibm_connection
+
+    jobs = [generate_job(QCircuit(1), IBMDevice.IBM_BRISBANE) for _ in range(2)]
+    remote_job = Mock()
+    remote_job.result.side_effect = RuntimeError("Result unavailable")
+    submission = Mock(return_value=("job-id", remote_job))
+    monkeypatch.setattr(ibm_provider, "submit_remote_ibm_session", submission)
+    monkeypatch.setattr(ibm_provider, "submit_remote_ibm_batch", submission)
+    monkeypatch.setattr(ibm_provider, "get_backend", Mock())
+    monkeypatch.setattr(ibm_connection, "get_or_create_ibm_session", Mock())
+
+    with pytest.raises(RuntimeError, match="Result unavailable"):
+        if session:
+            ibm_provider.run_remote_ibm_session(jobs[0])
+        else:
+            ibm_provider.run_remote_ibm_batch(jobs)
+
+    assert all(job.status == JobStatus.INIT for job in jobs)
 
 
 class _FakeQctrlRun:

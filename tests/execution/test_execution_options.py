@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 from sympy import symbols
@@ -137,12 +138,12 @@ def test_batch_parameter_sweep_preserves_template(
 
 
 @pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("mode_name", [None, "JOB", "BATCH"])
-def test_single_circuit_result_type(mode_name: str | None):
+@pytest.mark.parametrize("mode_name", ["JOB", "BATCH"])
+def test_single_circuit_result_type(mode_name: str):
     from mpqp import BatchResult, run
     from mpqp.execution.job import ExecutionMode
 
-    mode = ExecutionMode[mode_name] if mode_name is not None else None
+    mode = ExecutionMode[mode_name]
     template = circuit()
     result = run(template, DEVICE, values={theta: 0.0}, mode=mode)
 
@@ -159,4 +160,75 @@ def test_single_circuit_result_type(mode_name: str | None):
         assert result.results[0].expectation_values == pytest.approx(1.0)
     else:
         assert isinstance(result, Result)
+        assert result.job.mode is ExecutionMode.JOB
         assert result.expectation_values == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("mode", [None, "BATCH", "SESSION", "", False, 0])
+@pytest.mark.parametrize("entry_point", ["run", "submit", "generate_job", "Job"])
+def test_invalid_execution_mode_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, mode: Any, entry_point: str
+):
+    from mpqp import Job, JobType
+    from mpqp.execution import runner
+
+    execute = Mock(side_effect=AssertionError("Unexpected provider execution"))
+    monkeypatch.setattr(runner, "run_ibm", execute)
+    monkeypatch.setattr(runner, "submit_remote_ibm", execute)
+    template = QCircuit(1)
+    with pytest.raises(TypeError, match="mode must be an ExecutionMode"):
+        if entry_point == "Job":
+            Job(JobType.STATE_VECTOR, template, IBMDevice.IBM_BRISBANE, mode=mode)
+        elif entry_point == "generate_job":
+            runner.generate_job(template, IBMDevice.IBM_BRISBANE, exec_mode=mode)
+        else:
+            getattr(runner, entry_point)(template, IBMDevice.IBM_BRISBANE, mode=mode)
+    execute.assert_not_called()
+
+
+def test_submit_defaults_to_job_mode(monkeypatch: pytest.MonkeyPatch):
+    from mpqp.execution import runner
+    from mpqp.execution.job import ExecutionMode
+
+    submit_provider = Mock(return_value=("mock-job", object()))
+    monkeypatch.setattr(runner, "submit_remote_ibm", submit_provider)
+    template = QCircuit(1)
+    job_id, job = runner.submit(template, IBMDevice.IBM_BRISBANE)
+
+    assert job_id == "mock-job"
+    assert job.mode is ExecutionMode.JOB
+    assert "mode=ExecutionMode.JOB" in repr(job)
+    assert submit_provider.call_count == 1
+
+
+def test_generate_job_defaults_to_job_mode():
+    from mpqp.execution.job import ExecutionMode
+    from mpqp.execution.runner import generate_job
+
+    job = generate_job(QCircuit(1), DEVICE)
+    assert job.mode is ExecutionMode.JOB
+    assert "mode=ExecutionMode.JOB" in repr(job)
+
+
+@pytest.mark.parametrize(
+    "device", [IBMDevice.AER_SIMULATOR, AWSDevice.BRAKET_SV1_SIMULATOR]
+)
+@pytest.mark.parametrize("binding", [False, True])
+def test_session_rejects_unsupported_devices_before_execution(
+    monkeypatch: pytest.MonkeyPatch, device: IBMDevice | AWSDevice, binding: bool
+):
+    from mpqp.execution import runner
+    from mpqp.execution.job import ExecutionMode
+
+    execute = Mock(side_effect=AssertionError("Unexpected execution"))
+    monkeypatch.setattr(runner, "_run_single", execute)
+    monkeypatch.setattr(runner, "_run_circuit_binding", execute)
+    template = QCircuit(1)
+    computation = CircuitBinding(template) if binding else template
+    with pytest.raises(ValueError, match="SESSION mode requires a remote IBM backend"):
+        runner.run(
+            computation,
+            [IBMDevice.IBM_BRISBANE, device],
+            mode=ExecutionMode.SESSION,
+        )
+    execute.assert_not_called()

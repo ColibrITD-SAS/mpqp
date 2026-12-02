@@ -268,7 +268,7 @@ def generate_job(
     circuit: QCircuit | CircuitBinding,
     device: AvailableDevice,
     values: Optional[BindingParameters] = None,
-    exec_mode: Optional[ExecutionMode] = None,
+    exec_mode: ExecutionMode = ExecutionMode.JOB,
 ) -> Job:
     """Creates the Job of appropriate type and containing the information needed
     for the execution of the circuit.
@@ -281,12 +281,12 @@ def generate_job(
         circuit: Circuit to be run.
         device: Device on which the circuit will be run.
         values: Set of values to substitute for symbolic variables.
-        exec_mode: Execution mode. ``None`` selects sequential job execution.
+        exec_mode: Execution mode, defaulting to JOB.
 
     Returns:
         The Job containing information about the execution of the circuit.
     """
-    exec_mode = exec_mode or ExecutionMode.JOB
+    exec_mode = Job.validate_mode(exec_mode, device)
     from ..core.binding import CircuitBinding
 
     if isinstance(circuit, QCircuit):
@@ -374,7 +374,7 @@ def _run_diagonal_observables(
     device: AvailableDevice,
     observable_job: Job,
     values: Optional[BindingParameters] = None,
-    mode: Optional[ExecutionMode] = ExecutionMode.JOB,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> Result:
     adapted_circuit = circuit.without_measurements(deep_copy=False)
@@ -443,7 +443,7 @@ def _run_single(
     device: AvailableDevice,
     values: Optional[BindingParameters] = None,
     display_breakpoints: bool = True,
-    mode: Optional[ExecutionMode] = ExecutionMode.JOB,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> Result:
     """Runs the circuit on the ``backend``. If the circuit depends on variables,
@@ -586,7 +586,7 @@ def _run_circuit_binding(
     circuit_binding: CircuitBinding,
     device: AvailableDevice,
     display_breakpoints: bool = True,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> BatchResult:
     """Execute every expansion of a circuit binding on one device.
@@ -632,7 +632,7 @@ def _run_circuit_binding(
         ):
             raise NotImplementedError(f"Noisy simulations not supported on {device}.")
 
-    execution_mode = mode or ExecutionMode.JOB
+    execution_mode = Job.validate_mode(mode, device)
 
     plan = circuit_binding._unroll_with_inputs()  # pyright: ignore[reportPrivateUsage]
     job = generate_job(circuit_binding, device, exec_mode=execution_mode)
@@ -700,7 +700,7 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -711,7 +711,7 @@ def run(
     values: Optional[BindingParameters] = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -722,7 +722,7 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -733,7 +733,7 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Literal[ExecutionMode.JOB, ExecutionMode.SESSION, None] = None,
+    mode: Literal[ExecutionMode.JOB, ExecutionMode.SESSION] = ExecutionMode.JOB,
 ) -> Result: ...
 
 
@@ -744,7 +744,7 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> Result | BatchResult: ...
 
 
@@ -754,7 +754,7 @@ def run(
     values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> Result | BatchResult:
     """Run circuits on one or more devices and wait for their results.
 
@@ -774,13 +774,14 @@ def run(
             option for performance if need be.
         provider_params: Provider's specific parameters, mainly for remote runs.
         mode: Execution mode from :class:`~mpqp.execution.job.ExecutionMode`.
-            ``None`` defaults to JOB.
+            Defaults to JOB. SESSION requires a remote IBM backend.
 
     Returns:
         A Result for one circuit and device; a BatchResult for BATCH mode,
         sequences, or CircuitBinding, including a single execution.
 
     Raises:
+        TypeError: If mode is not an ExecutionMode.
         ValueError: If inputs cannot be broadcast or violate the execution mode's
             restrictions. Remote IBM batches require observable jobs and do not
             support Q-CTRL functions.
@@ -855,7 +856,8 @@ def run(
     """
 
     devices = flatten(device)
-    exec_mode = mode or ExecutionMode.JOB
+    for target_device in devices:
+        mode = Job.validate_mode(mode, target_device)
 
     if isinstance(circuit, CircuitBinding):
         if values is not None:
@@ -866,7 +868,7 @@ def run(
                 circuit,
                 target_device,
                 display_breakpoints,
-                mode=exec_mode,
+                mode=mode,
                 provider_params=provider_params,
             )
             results.extend(batch.results)
@@ -874,7 +876,7 @@ def run(
 
     circuits = flatten(circuit)
 
-    if exec_mode == ExecutionMode.BATCH:
+    if mode == ExecutionMode.BATCH:
         if len(devices) != 1:
             raise ValueError(
                 "Batch mode is only defined for a single backend, but got "
@@ -884,7 +886,7 @@ def run(
         per_run_circuits, per_run_values = prepare_run_batch_inputs(circuits, values)
         target_device = devices[0]
         jobs = [
-            generate_job(circ, target_device, per_run_values[i], exec_mode)
+            generate_job(circ, target_device, per_run_values[i], mode)
             for i, circ in enumerate(per_run_circuits)
         ]
 
@@ -914,7 +916,7 @@ def run(
                     target_device,
                     per_run_values[i],
                     display_breakpoints,
-                    mode=exec_mode,
+                    mode=mode,
                     provider_params=provider_params,
                 )
                 for i, circ in enumerate(per_run_circuits)
@@ -931,7 +933,7 @@ def run(
             target_device,
             values,
             display_breakpoints,
-            mode=exec_mode,
+            mode=mode,
             provider_params=provider_params,
         )
         for circ in circuits
@@ -955,7 +957,7 @@ def submit(
     device: AvailableDevice,
     values: Optional[BindingParameters] = None,
     provider_params: Optional[ProviderParams] = None,
-    mode: Optional[ExecutionMode] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> tuple[str | list[str], Job]:
     """Submit the job related to the circuit on the remote backend provided in
     parameter. The submission returns a ``job_id`` that can be used to retrieve
