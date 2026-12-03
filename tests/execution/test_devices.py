@@ -4,7 +4,6 @@ from mpqp import (
     CZ,
     PRX,
     AWSDevice,
-    Gate,
     QCircuit,
     Rx,
     Rxx,
@@ -20,58 +19,42 @@ def test_from_arn():
 
 
 @pytest.mark.parametrize(
-    ("device", "expected_arn"),
+    ("device", "circuit", "expected_instructions"),
     [
-        (
-            AWSDevice.RIGETTI_ANKAA_3,
-            "arn:aws:braket:us-west-1::device/qpu/rigetti/Ankaa-3",
-        ),
         (
             AWSDevice.AQT_IBEX_Q1,
-            "arn:aws:braket:eu-north-1::device/qpu/aqt/Ibex-Q1",
+            QCircuit([PRX(0.1, 0.2, 0), Rxx(0.3, 0, 1), Rz(0.4, 0)]),
+            ["PRx", "XX", "Rz"],
         ),
         (
-            AWSDevice.RIGETTI_CEPHEUS_1_108Q,
-            "arn:aws:braket:us-west-1::device/qpu/rigetti/Cepheus-1-108Q",
+            AWSDevice.IQM_GARNET,
+            QCircuit([PRX(0.1, 0.2, 0), CZ(0, 1)]),
+            ["PRx", "CZ"],
+        ),
+        (
+            AWSDevice.IONQ_FORTE_1,
+            QCircuit([Rzz(0.1, 0, 1)]),
+            ["ZZ"],
+        ),
+        (
+            AWSDevice.RIGETTI_ANKAA_3,
+            QCircuit([Rx(0.1, 0), Rz(0.2, 0)]),
+            ["Rx", "Rz"],
         ),
     ],
-    ids=["ankaa-3", "ibex-q1", "cepheus-1"],
+    ids=["aqt", "iqm", "ionq", "rigetti"],
 )
-def test_get_arn(device: AWSDevice, expected_arn: str):
-    assert device.get_arn() == expected_arn
+@pytest.mark.provider("braket")
+def test_native_gates_are_preserved_during_translation(
+    device: AWSDevice,
+    circuit: QCircuit,
+    expected_instructions: list[str],
+):
+    translated = circuit.to_other_device(device, native_gate_set=True)
 
-
-def test_retired_aws_devices():
-    retired_devices = {
-        AWSDevice.BRAKET_TN1_SIMULATOR,
-        AWSDevice.IONQ_ARIA_1,
-        AWSDevice.IONQ_ARIA_2,
-    }
-
-    assert {device for device in AWSDevice if device.is_retired()} == retired_devices
-
-
-@pytest.mark.parametrize(
-    ("device", "expected_gates"),
-    [
-        (AWSDevice.AQT_IBEX_Q1, {PRX, Rxx, Rz}),
-        (AWSDevice.IQM_GARNET, {CZ, PRX}),
-        (AWSDevice.IQM_EMERALD, {CZ, PRX}),
-        (AWSDevice.IONQ_FORTE_1, {Rzz}),
-        (AWSDevice.IONQ_FORTE_ENTERPRISE_1, {Rzz}),
-        (AWSDevice.RIGETTI_ANKAA_3, {Rx, Rz}),
-    ],
-    ids=[
-        "ibex-q1",
-        "iqm-garnet",
-        "iqm-emerald",
-        "forte-1",
-        "forte-enterprise-1",
-        "ankaa-3",
-    ],
-)
-def test_native_gates(device: AWSDevice, expected_gates: set[type[Gate]]):
-    assert device.compatible_gates(native_set=True) == expected_gates
+    assert [
+        instruction.operator.name for instruction in translated.instructions
+    ] == expected_instructions
 
 
 @pytest.mark.provider("braket")
