@@ -276,7 +276,7 @@ def exp(angle: Expr | complex) -> Expr | complex:
 
 def rand_orthogonal_matrix(
     size: int, seed: Optional[int] = None
-) -> npt.NDArray[np.complex128]:
+) -> npt.NDArray[np.float64]:
     """Generate a random orthogonal matrix optionally with a given seed.
 
     Args:
@@ -298,12 +298,15 @@ def rand_orthogonal_matrix(
          [0.61751 , 0.71739 , 0.32254]]
 
     """
-    from scipy.linalg import inv, sqrtm
+    from scipy.linalg import polar
 
     rng = np.random.default_rng(seed)
 
     m = rng.random((size, size))
-    return m.dot(inv(sqrtm(m.T.dot(m))))
+    # Forming m.T @ m squares its condition number; SVD avoids that loss of
+    # orthogonality in the unitary factor of the polar decomposition.
+    orthogonal, _ = polar(m)
+    return np.asarray(orthogonal, dtype=np.float64)
 
 
 def rand_clifford_matrix(
