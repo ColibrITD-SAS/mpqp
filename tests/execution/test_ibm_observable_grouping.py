@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 """IBM binding broadcasting and measurement grouping, without remote jobs."""
 
 import numpy as np
@@ -18,6 +19,7 @@ from mpqp import (
 from mpqp.execution.job import Job, JobType
 from mpqp.execution.providers.ibm import (
     _extract_ibm_binding_results,
+    _IBMEstimatorBinding,
     _prepare_ibm_binding,
 )
 
@@ -26,7 +28,9 @@ pytestmark = pytest.mark.provider("qiskit")
 
 @pytest.mark.parametrize("parameterized", [False, True])
 @pytest.mark.parametrize("ragged", [False, True])
-def test_binding_groups_commuting_observables(parameterized, ragged):
+def test_binding_groups_commuting_observables(
+    parameterized: bool, ragged: bool
+) -> None:
     from qiskit.primitives import BackendEstimatorV2
     from qiskit.primitives.containers.estimator_pub import EstimatorPub
     from qiskit_aer import AerSimulator
@@ -50,6 +54,7 @@ def test_binding_groups_commuting_observables(parameterized, ragged):
     )
     device = IBMDevice.AER_SIMULATOR
     prepared = _prepare_ibm_binding(Job(JobType.OBSERVABLE, binding, device))
+    assert isinstance(prepared, _IBMEstimatorBinding)
     assert len(prepared.pubs) == 1
     pub = EstimatorPub.coerce(prepared.pubs[0])
     estimator = BackendEstimatorV2(
@@ -62,7 +67,9 @@ def test_binding_groups_commuting_observables(parameterized, ragged):
         assert pub.shape == (2, 3)
 
     raw = estimator.run(prepared.pubs, precision=0.125).result()
-    result = _extract_ibm_binding_results(raw, prepared, device)
+    result = _extract_ibm_binding_results(
+        [raw[index] for index in range(len(raw))], prepared, device
+    )
     assert len(result.results) == 2
     for index, item in enumerate(result.results):
         expected = {

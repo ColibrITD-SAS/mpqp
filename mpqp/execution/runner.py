@@ -653,7 +653,9 @@ def _run_circuit_binding(
             job,
             provider_params,
         )
-    elif isinstance(device, AWSDevice):
+    elif isinstance(device, AWSDevice) and not (
+        job.job_type == JobType.OBSERVABLE and circuit_binding.shots == 0
+    ):
         if provider_params is not None and not isinstance(
             provider_params, BraketParams
         ):
@@ -662,10 +664,12 @@ def _run_circuit_binding(
                 f"not `{type(provider_params).__name__}`."
             )
         result = run_braket(job, provider_params)
-    elif isinstance(device, (ATOSDevice, GOOGLEDevice, AZUREDevice)):
+    elif isinstance(device, (ATOSDevice, GOOGLEDevice, AZUREDevice, AWSDevice)):
         results: list[Result] = []
         for circuit, values, measurement in plan.executions:
             executable = circuit.without_measurements()
+            if isinstance(device, AWSDevice) and circuit_binding.noises:
+                executable.add(deepcopy(circuit_binding.noises))
             if measurement is not None:
                 executable.add(deepcopy(measurement))
             results.append(

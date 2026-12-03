@@ -10,10 +10,10 @@ from mpqp import (
     ExpectationMeasure,
     GOOGLEDevice,
     IBMDevice,
-    QUANTINUUMDevice,
     Observable,
     Optimizer,
     QCircuit,
+    QUANTINUUMDevice,
     minimize,
     run,
 )
@@ -305,3 +305,35 @@ def exec_optimizer_func(
     except (ValueError, NotImplementedError) as err:
         if "not handled" not in str(err):
             raise
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+        pytest.param(ATOSDevice.MYQLM_PYLINALG, marks=pytest.mark.provider("myqlm")),
+        pytest.param(ATOSDevice.MYQLM_CLINALG, marks=pytest.mark.provider("myqlm")),
+    ],
+)
+def test_exact_vqa_fallback_preserves_symbolic_expressions(device: AvailableDevice):
+    from mpqp import VQAModule, pZ
+
+    alpha, beta = symbols("alpha beta")
+    source = QCircuit(
+        [
+            H(0),
+            Ry(2 * alpha + beta, 1),
+            ExpectationMeasure(Observable(pZ), targets=[1]),
+        ]
+    )
+    module = VQAModule(source, device, parameters=[alpha, beta])
+    points = [[0.1, 0.2], [0.6, -0.3], [0.1, 0.2]]
+    results = module.evaluate_batch(points)
+    assert [point[0].expectation_values for point in results] == pytest.approx(
+        [np.cos(2 * first + second) for first, second in points]
+    )
+    assert all(point[0].shots == 0 for point in results)
+    assert source.variables() == {alpha, beta}
+    assert source.transpiled_circuit == {}

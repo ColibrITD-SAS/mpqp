@@ -22,7 +22,12 @@ from mpqp.core.binding import (
 )
 from mpqp.core.instruction import ExpectationMeasure, Measure
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
-from mpqp.execution.devices import AvailableDevice, IBMDevice, QUANTINUUMDevice
+from mpqp.execution.devices import (
+    ATOSDevice,
+    AvailableDevice,
+    IBMDevice,
+    QUANTINUUMDevice,
+)
 from mpqp.execution.job import ExecutionMode, JobType
 from mpqp.execution.providers.providers_params import ProviderParams
 from mpqp.execution.result import Result
@@ -142,8 +147,9 @@ class VQAModule:
 
     Note:
         The module owns copies of its circuits. Recreate it when changing the
-        circuit structure or device. Provider circuits are transpiled once;
-        evaluations only create ZIP bindings containing new numeric values.
+        circuit structure or device. Provider circuits are prepared once when
+        symbolic translation is supported. Otherwise, translation follows
+        numeric substitution at each evaluation.
     """
 
     def __init__(
@@ -218,8 +224,9 @@ class VQAModule:
         preparation_device = (
             IBMDevice.AER_SIMULATOR if isinstance(device, QUANTINUUMDevice) else device
         )
-        for item in self._prepared:
-            item.circuit.transpiled_for_device(preparation_device)
+        if not isinstance(device, ATOSDevice):
+            for item in self._prepared:
+                item.circuit.transpiled_for_device(preparation_device)
 
     def _parameters(self, values: OptimizerInput) -> npt.NDArray[np.float64]:
         """Validate and copy a finite real parameter vector."""

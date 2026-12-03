@@ -55,7 +55,9 @@ Sequential VQA module
 ``VQAModule`` owns copies of the supplied circuits and prepares their parametric
 provider representation once. Evaluations use independent copies and group
 compatible circuits into ZIP bindings. Different job types or shot counts use
-separate bindings, preserving the original result order.
+separate bindings, preserving the original result order. Providers without
+symbolic translation prepare circuits after substituting numeric values.
+Exact Braket evaluations use individual executions rather than ProgramSets.
 
 A standalone local example of residuals, analytical derivatives and staged
 optimization is available as :download:`vqa_demo.py <../examples/scripts/vqa_demo.py>`.

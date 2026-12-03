@@ -799,3 +799,35 @@ def test_braket_binding_preserves_global_phase():
     for result, angle in zip(results.results, [0.0, 0.7]):
         expected = np.exp(0.43j) * np.array([np.cos(angle / 2), np.sin(angle / 2)])
         np.testing.assert_allclose(result.state_vector.vector, expected, atol=1e-10)
+
+
+@pytest.mark.provider("braket")
+def test_exact_binding_forwards_noise_without_mutating_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    circuit = QCircuit([X(0)])
+    noise = BitFlip(0.25, targets=[0])
+    binding = CircuitBinding(
+        circuit,
+        measurements=ExpectationMeasure(Observable(pZ)),
+        noises=[noise],
+    )
+    execute = Mock(
+        return_value=Result(
+            generate_job(
+                QCircuit([X(0), ExpectationMeasure(Observable(pZ))]),
+                AWSDevice.BRAKET_LOCAL_SIMULATOR,
+            ),
+            -0.5,
+            None,
+            0,
+        )
+    )
+    monkeypatch.setattr(runner, "_run_single", execute)
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert result[0].expectation_values == -0.5
+    executable = execute.call_args.args[0]
+    assert len(executable.noises) == 1
+    assert executable.noises[0] == noise
+    assert executable.noises[0] is not noise
+    assert circuit.noises == []
