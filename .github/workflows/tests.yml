@@ -107,7 +107,10 @@ jobs:
           initexmf --set-config-value '[MPM]AutoInstall=1'
           miktex packages update-package-database
           miktex packages update
-          miktex packages install standalone qcircuit
+          foreach ($package in @('standalone', 'qcircuit')) {
+            $installed = miktex packages info --template '{isInstalled}' $package
+            if ($installed.Trim() -notin @('true', '1')) { miktex packages install $package }
+          }
           pdflatex --version
           pdftoppm -v
           try {
