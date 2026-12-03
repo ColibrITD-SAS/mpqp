@@ -382,7 +382,7 @@ def test_retrieve_exact_braket_observables_with_cached_result_types(
     )
     cached.add_result_type(Expectation(observable=BraketZ(), target=[0]))
     assert isinstance(job.circuit, QCircuit)
-    job.circuit.transpiled_circuit = cached
+    job.circuit.transpiled_circuit[job.device] = cached
     original_result_types = list(cached.result_types)
 
     run_braket(job)
@@ -437,7 +437,7 @@ def test_braket_binding_noise_targets(
     circuit = QCircuit([X(0), X(1)])
     device = AWSDevice.BRAKET_LOCAL_SIMULATOR
     if cached:
-        circuit.transpiled_circuit = circuit.to_other_device(device)
+        circuit.transpiled_circuit[device] = circuit.to_other_device(device)
     binding = CircuitBinding(
         circuit,
         measurements=BasisMeasure([0, 1], shots=2048),
@@ -458,7 +458,7 @@ def test_braket_binding_empty_noise_targets(cached: bool):
     circuit = QCircuit([X(0)])
     device = AWSDevice.BRAKET_LOCAL_SIMULATOR
     if cached:
-        circuit.transpiled_circuit = circuit.to_other_device(device)
+        circuit.transpiled_circuit[device] = circuit.to_other_device(device)
     binding = CircuitBinding(
         circuit,
         measurements=BasisMeasure([0], shots=100),
@@ -937,3 +937,19 @@ def remote_braket_execution_binds_task_arn():
 
 if "--long-costly" in sys.argv:
     test_remote_braket_execution_binds_task_arn = remote_braket_execution_binds_task_arn
+
+
+@pytest.mark.provider("braket")
+def test_braket_binding_preserves_global_phase():
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    circuit.input_g_phase = 0.43
+    binding = CircuitBinding(circuit, values=[{theta: 0.0}, {theta: 0.7}])
+
+    results = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    assert isinstance(results, BatchResult)
+    assert len(results.results) == 2
+    for result, angle in zip(results.results, [0.0, 0.7]):
+        expected = np.exp(0.43j) * np.array([np.cos(angle / 2), np.sin(angle / 2)])
+        np.testing.assert_allclose(result.state_vector.vector, expected, atol=1e-10)

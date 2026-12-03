@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import random
+from copy import deepcopy
 from numbers import Complex
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -20,6 +21,12 @@ from mpqp.execution.devices import (
     AWSDevice,
     GOOGLEDevice,
     IBMDevice,
+)
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    reference_unitary,
+    translated_unitary,
+    translation_measurement_flags,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +71,7 @@ from mpqp import (
     Y,
     Z,
     pI,
+    pX,
     pZ,
     run,
 )
@@ -963,6 +971,534 @@ def test_variables_are_updated_after_substitution(
 
 
 @pytest.mark.provider("qiskit")
+def test_transpiled_for_device_reuses_template_for_multiple_values():
+    circuit = QCircuit([Ry(theta, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    template = circuit.transpiled_for_device(device)
+
+    assert isinstance(template, QiskitCircuit)
+    assert circuit.transpiled_for_device(device) is template
+
+    for value in (0.5, 1.0, 0.5):
+        result = run(circuit, device, values={theta: value})
+        assert abs(result.state_vector.vector[1]) ** 2 == pytest.approx(
+            np.sin(value / 2) ** 2
+        )
+        assert circuit.transpiled_circuit[device] is template
+        assert len(template.parameters) == 1
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+    ],
+)
+@pytest.mark.parametrize("cache_state", ["empty", "symbolic", "bound"])
+@pytest.mark.parametrize("string_key", [False, True])
+def test_transpiled_values_preserve_cache_and_symbolic_template(
+    device: AvailableDevice, cache_state: str, string_key: bool
+):
+    parameter = symbols("parameter", real=True)
+    circuit = QCircuit([Ry(2 * parameter, 0)])
+    if cache_state != "empty":
+        circuit.transpiled_for_device(device)
+    if cache_state == "bound":
+        circuit.bind_parameters(device, {parameter: np.pi / 4})
+    cached = circuit.transpiled_circuit.get(device)
+
+    for angle, expected in [(0.0, 0.0), (np.pi / 2, 1.0), (0.0, 0.0)]:
+        bound = circuit.transpiled_for_device(
+            device, values={str(parameter) if string_key else parameter: angle}
+        )
+        if cached is None:
+            cached = circuit.transpiled_circuit[device]
+        assert circuit.transpiled_circuit[device] is cached
+        assert circuit.transpiled_for_device(device, values=None) is cached
+        assert bound is not cached
+        if isinstance(bound, QiskitCircuit):
+            from qiskit.quantum_info import Statevector
+
+            probability = Statevector(bound).probabilities()[1]
+            assert isinstance(cached, QiskitCircuit)
+            if cache_state == "bound":
+                assert Statevector(cached).probabilities()[1] == pytest.approx(0.5)
+            else:
+                assert len(cached.parameters) == 1
+        else:
+            from braket.circuits import Circuit
+
+            assert isinstance(bound, Circuit)
+            assert isinstance(cached, Circuit)
+            probability = abs(bound.to_unitary()[1, 0]) ** 2
+            if cache_state == "bound":
+                assert abs(cached.to_unitary()[1, 0]) ** 2 == pytest.approx(0.5)
+            else:
+                assert len(cached.parameters) == 1
+        assert probability == pytest.approx(expected)
+        assert circuit.variables() == {parameter}
+
+    circuit.add(X(0))
+    updated = circuit.transpiled_for_device(device, values={parameter: 0.0})
+    if isinstance(updated, QiskitCircuit):
+        from qiskit.quantum_info import Statevector
+
+        assert Statevector(updated).probabilities()[1] == pytest.approx(1.0)
+    else:
+        from braket.circuits import Circuit
+
+        assert isinstance(updated, Circuit)
+        assert abs(updated.to_unitary()[1, 0]) ** 2 == pytest.approx(1.0)
+
+
+@pytest.mark.provider("qiskit")
+def test_transpiled_empty_values_use_original_template():
+    circuit = QCircuit([Ry(theta, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    circuit.bind_parameters(device, {theta: 0.5})
+    cached = circuit.transpiled_for_device(device)
+    explicit = circuit.transpiled_for_device(device, values={})
+    assert isinstance(explicit, QiskitCircuit)
+    assert len(explicit.parameters) == 1
+    assert circuit.transpiled_for_device(device, values=None) is cached
+
+
+@pytest.mark.provider("qiskit")
+def test_transpiled_expression_values_keep_selected_backend(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import Mock
+
+    from qiskit.providers.fake_provider import GenericBackendV2
+    from qiskit.quantum_info import SparsePauliOp, Statevector
+
+    # Keep real transpilation while forbidding authentication or backend discovery.
+    lookup = Mock(side_effect=AssertionError("Unexpected backend lookup"))
+    monkeypatch.setattr("mpqp.execution.connection.ibm_connection.get_backend", lookup)
+    backend = GenericBackendV2(2, seed=235)
+    circuit = QCircuit([Ry(2 * theta, 0)])
+    prepared = circuit.transpiled_for_device(
+        IBMDevice.IBM_LEAST_BUSY,
+        backend_sim=backend,
+        values={2 * theta: np.pi},
+    )
+    assert isinstance(prepared, QiskitCircuit)
+    assert prepared.num_qubits == 2
+    assert prepared.layout is not None
+    observable = SparsePauliOp("Z").apply_layout(prepared.layout)
+    assert Statevector(prepared).expectation_value(observable) == pytest.approx(-1.0)
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+    ],
+)
+def test_prepared_circuit_detects_shared_gate_target_edits(device: AvailableDevice):
+    gate = X(0)
+    circuit = QCircuit([gate], nb_qubits=2)
+    circuit.transpiled_for_device(device)
+    clone = circuit.without_measurements(deep_copy=False)
+    gate.targets = [1]
+
+    for current in (circuit, clone):
+        assert run(current, device).probabilities == pytest.approx([0, 1, 0, 0])
+
+
+@pytest.mark.provider("cirq")
+def test_implicit_cirq_cache_detects_gate_edits():
+    circuit = QCircuit([X(0)], nb_qubits=2)
+    device = GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+    assert run(circuit, device).probabilities == pytest.approx([0, 0, 1, 0])
+    circuit.instructions[0].targets = [1]
+    assert run(circuit, device).probabilities == pytest.approx([0, 1, 0, 0])
+
+
+@pytest.mark.provider("qiskit")
+def test_prepared_circuit_detects_parameter_edits():
+    gate = Ry(0.0, 0)
+    circuit = QCircuit([gate])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    template = circuit.transpiled_for_device(device)
+    gate.parameters[0] = np.pi
+    assert run(circuit, device).probabilities == pytest.approx([0, 1])
+    assert circuit.transpiled_for_device(device) is not template
+
+
+@pytest.mark.provider("qiskit")
+def test_user_gate_subclass_preserves_binding_and_tracks_extra_state():
+    from mpqp.core._keys import object_key
+
+    class MyRy(Ry):
+        def __init__(self):
+            super().__init__(theta, 0)
+            self.extra_parameter = 0.0
+
+    gate = MyRy()
+    circuit = QCircuit([gate])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    for angle, expected in [(0.0, 0.0), (np.pi, 1.0)]:
+        circuit.bind_parameters(device, {theta: angle})
+        assert run(circuit, device).probabilities[1] == pytest.approx(expected)
+    before = object_key(circuit)
+    gate.extra_parameter = 1.0
+    assert object_key(circuit) != before
+    template = circuit.transpiled_for_device(device)
+    assert isinstance(template, QiskitCircuit)
+    assert len(template.parameters) == 1
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+    ],
+)
+def test_circuit_equality_ignores_execution_preparation(device: AvailableDevice):
+    circuit = QCircuit([X(0)])
+    other = QCircuit([X(0)])
+    circuit.transpiled_for_device(device)
+    run(circuit, device)
+    assert circuit == other
+    assert eval(repr(circuit)) == circuit
+    other.add(X(0))
+    assert circuit != other
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("shots", [0, 100])
+def test_direct_binding_executes_cached_circuit_without_substitution(
+    monkeypatch: pytest.MonkeyPatch, shots: int
+):
+    circuit = QCircuit([Ry(theta, 0), BasisMeasure(shots=shots)])
+    device = IBMDevice.AER_SIMULATOR
+    circuit.bind_parameters(device, {theta: np.pi})
+
+    def unexpected_substitution(*_args: Any, **_kwargs: Any):
+        raise AssertionError("A bound provider circuit needs no MPQP substitution")
+
+    monkeypatch.setattr(QCircuit, "subs", unexpected_substitution)
+    assert run(circuit, device).probabilities == pytest.approx([0, 1])
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize(
+    "targets,nb_qubits,optim_diagonal",
+    [([0], 2, False), ([1], 2, False), ([0], 1, True)],
+)
+def test_direct_binding_survives_observable_preparation(
+    targets: list[int], nb_qubits: int, optim_diagonal: bool
+):
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    measurement = ExpectationMeasure(
+        Observable(pZ), targets=targets, optim_diagonal=optim_diagonal
+    )
+    circuit = QCircuit([Ry(theta, targets[0]), measurement], nb_qubits=nb_qubits)
+    for value, expected in [(0.0, 1.0), (np.pi, -1.0)]:
+        circuit.bind_parameters(device, {theta: value})
+        assert run(circuit, device).expectation_values == pytest.approx(expected)
+    assert circuit.variables() == {theta}
+    assert run(
+        circuit, device, values={theta: 0.0}
+    ).expectation_values == pytest.approx(1)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+    ],
+)
+@pytest.mark.parametrize("targets", [[0, 2], [2, 0]])
+@pytest.mark.parametrize("shots", [0, 100])
+@pytest.mark.parametrize("diagonal", [False, True])
+def test_bound_observable_cache_survives_target_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+    device: AvailableDevice,
+    targets: list[int],
+    shots: int,
+    diagonal: bool,
+):
+    observable = Observable((pZ if diagonal else pX) @ pI)
+    measurement = ExpectationMeasure(
+        observable,
+        targets=targets,
+        shots=shots,
+        optim_diagonal=diagonal,
+    )
+    circuit = QCircuit([Ry(theta, targets[0]), measurement], nb_qubits=3)
+
+    def unexpected_substitution(*_args: Any, **_kwargs: Any):
+        raise AssertionError("Observable preparation must preserve the native binding")
+
+    values = [(0.0, 1), (np.pi, -1)] if diagonal else [(np.pi / 2, 1), (-np.pi / 2, -1)]
+    for value, expected in values:
+        circuit.bind_parameters(device, {theta: value})
+        cached = circuit.transpiled_circuit[device]
+        with monkeypatch.context() as patch:
+            patch.setattr(QCircuit, "subs", unexpected_substitution)
+            assert run(circuit, device).expectation_values == pytest.approx(
+                expected, abs=1e-6
+            )
+        assert circuit.transpiled_circuit[device] is cached
+    assert circuit.variables() == {theta}
+    assert measurement.targets == targets
+
+
+@pytest.mark.provider("qiskit")
+def test_bind_parameters_updates_cached_provider_circuit():
+    from qiskit.quantum_info import Statevector
+
+    circuit = QCircuit([Ry(theta, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    circuit.transpiled_for_device(device)
+
+    assert circuit.bind_parameters(device, {theta: 0.5}) is None
+    bound = circuit.transpiled_circuit[device]
+
+    assert isinstance(bound, QiskitCircuit)
+    assert Statevector(bound).probabilities()[1] == pytest.approx(np.sin(0.25) ** 2)
+
+
+@pytest.mark.provider("qiskit")
+def test_bound_observable_preserves_prepared_noise_model():
+    circuit = QCircuit(
+        [
+            Ry(theta, 0),
+            BitFlip(0.25),
+            ExpectationMeasure(Observable(pZ)),
+        ]
+    )
+    device = IBMDevice.AER_SIMULATOR_DENSITY_MATRIX
+    for value, expected in [(0.0, 0.5), (np.pi, -0.5)]:
+        circuit.bind_parameters(device, {theta: value})
+        assert run(circuit, device).expectation_values == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+    ],
+)
+def test_cached_circuit_can_be_bound_repeatedly(device: AvailableDevice):
+    circuit = QCircuit([Ry(theta, 0)])
+    for value, expected in ((0.0, 0.0), (np.pi, 1.0)):
+        assert circuit.bind_parameters(device, {theta: value}) is None
+        assert run(circuit, device).probabilities[1] == pytest.approx(expected)
+
+    assert circuit.variables() == {theta}
+    circuit.add(X(0))
+    circuit.bind_parameters(device, {theta: 0.0})
+    assert run(circuit, device).probabilities[1] == pytest.approx(1)
+
+
+@pytest.mark.provider("quantinuum")
+def test_cached_tket_template_can_be_bound_repeatedly():
+    from pytket import Circuit
+    from sympy import pi
+
+    from mpqp.execution.devices import QUANTINUUMDevice
+
+    circuit = QCircuit([Ry(theta, 0)])
+    device = QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR
+    # Use a native template so this test is independent of Qiskit interop versions.
+    template = Circuit(1).Ry(theta / pi, 0)
+    circuit.transpiled_circuit[device] = template
+
+    for value, expected in ((0.0, 0.0), (np.pi, 1.0)):
+        circuit.bind_parameters(device, {theta: value})
+        assert run(circuit, device).probabilities[1] == pytest.approx(expected)
+
+    assert template.free_symbols() == {theta}
+    assert circuit.variables() == {theta}
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(ATOSDevice.MYQLM_CLINALG, marks=pytest.mark.provider("myqlm")),
+    ],
+)
+def test_cached_circuit_accepts_empty_run_values(device: AvailableDevice):
+    circuit = QCircuit([X(0)])
+    run(circuit, device)
+
+    assert run(circuit, device, values={}).probabilities[1] == pytest.approx(1)
+
+
+@pytest.mark.provider("cirq")
+def test_cached_symbolic_cirq_circuit_runs_with_different_values():
+    circuit = QCircuit([Ry(theta, 0)])
+    device = GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+    circuit.transpiled_for_device(device)
+
+    for value, expected in ((0.0, 0.0), (np.pi, 1.0)):
+        assert run(circuit, device, values={theta: value}).probabilities[
+            1
+        ] == pytest.approx(expected)
+    assert circuit.variables() == {theta}
+
+
+@pytest.mark.provider("qiskit")
+def test_substitution_discards_cached_provider_parameters():
+    circuit = QCircuit([Ry(theta, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    template = circuit.transpiled_for_device(device)
+
+    substituted = circuit.subs({theta: np.pi})
+
+    assert run(substituted, device).probabilities[1] == pytest.approx(1)
+    assert circuit.variables() == {theta}
+    assert circuit.transpiled_for_device(device) is template
+
+
+@pytest.mark.provider("qiskit")
+def test_cached_run_preserves_expression_substitution():
+    circuit = QCircuit([Ry(theta + phi, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    circuit.transpiled_for_device(device)
+
+    assert run(circuit, device, values={theta + phi: np.pi}).probabilities[
+        1
+    ] == pytest.approx(1)
+
+
+@pytest.mark.provider("cirq")
+def test_resizing_qubits_after_run_discards_cached_circuit():
+    circuit = QCircuit([X(0)])
+    device = GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+    run(circuit, device)
+
+    circuit.nb_qubits = 2
+
+    assert np.allclose(run(circuit, device).amplitudes, [0, 0, 1, 0])
+
+
+@pytest.mark.provider("qiskit")
+def test_resizing_cbits_discards_cached_registers():
+    circuit = QCircuit([X(0), BasisMeasure(shots=100)])
+    device = IBMDevice.AER_SIMULATOR
+    circuit.transpiled_for_device(device)
+
+    circuit.nb_cbits = 3
+
+    translated = circuit.transpiled_for_device(device)
+    assert isinstance(translated, QiskitCircuit)
+    assert translated.num_clbits == 3
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize("deep_copy", [False, True])
+def test_without_noises_discards_cached_noise_instructions(deep_copy: bool):
+    circuit = QCircuit([X(0), BitFlip(0.5), BasisMeasure(shots=100)])
+    device = AWSDevice.BRAKET_LOCAL_SIMULATOR
+    template = circuit.transpiled_for_device(device)
+
+    clean = circuit.without_noises(deep_copy=deep_copy)
+
+    assert run(clean, device).counts == [0, 100]
+    assert circuit.is_noisy
+    assert circuit.transpiled_for_device(device) is template
+
+
+@pytest.mark.provider("qiskit")
+def test_transpiled_circuit_cache_is_per_device():
+    circuit = QCircuit([X(0)])
+    devices = (
+        IBMDevice.AER_SIMULATOR_STATEVECTOR,
+        IBMDevice.AER_SIMULATOR,
+    )
+    templates = [circuit.transpiled_for_device(device) for device in devices]
+
+    assert set(circuit.transpiled_circuit) == set(devices)
+    assert templates[0] is not templates[1]
+
+    circuit.add(X(0))
+    assert circuit.transpiled_circuit == {}
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("mutation", ["pop", "remove"])
+def test_transpiled_circuit_cache_is_cleared_by_removal(mutation: str):
+    circuit = QCircuit([X(0), X(0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    circuit.transpiled_for_device(device)
+
+    if mutation == "pop":
+        circuit.pop()
+    else:
+        circuit.remove(X(0))
+
+    assert circuit.transpiled_circuit == {}
+
+
+@pytest.mark.provider("qiskit")
+def test_shallow_copy_has_independent_transpilation_cache():
+    circuit = QCircuit([X(0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    template = circuit.transpiled_for_device(device)
+    clone = circuit.without_measurements(deep_copy=False)
+
+    clone.add(X(0))
+
+    assert clone.transpiled_circuit == {}
+    assert circuit.transpiled_circuit[device] is template
+
+
+@pytest.mark.provider("qiskit")
+def test_without_measurements_invalidates_only_clone_transpilation_cache():
+    circuit = QCircuit([X(0), BasisMeasure([0], shots=100)])
+    device = IBMDevice.AER_SIMULATOR
+    template = circuit.transpiled_for_device(device)
+
+    clone = circuit.without_measurements(deep_copy=False)
+
+    assert clone.measurements == []
+    assert clone.transpiled_circuit == {}
+    assert circuit.transpiled_circuit[device] is template
+
+
+@pytest.mark.provider("qiskit")
 @pytest.mark.parametrize(
     "circuit, result_type, result_repr",
     [
@@ -989,45 +1525,6 @@ def test_to_other_language_qiskit(
 
 def _circuit_with_intermediate_measurement() -> QCircuit:
     return QCircuit([X(0), BasisMeasure([0], [0], shots=1)]) + QCircuit([X(0)])
-
-
-@pytest.mark.provider("qiskit")
-def test_qiskit_translation_keeps_measurements_terminal():
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.QISKIT
-    )
-
-    assert [instruction.operation.name for instruction in converted_circuit.data] == [
-        "x",
-        "x",
-        "measure",
-    ]
-
-
-@pytest.mark.provider("cirq")
-def test_cirq_translation_keeps_measurements_terminal():
-    from cirq import MeasurementGate
-
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.CIRQ
-    )
-    operations = list(converted_circuit.all_operations())
-
-    assert isinstance(operations[-1].gate, MeasurementGate)
-    assert not any(
-        isinstance(operation.gate, MeasurementGate) for operation in operations[:-1]
-    )
-
-
-@pytest.mark.provider("braket")
-def test_braket_translation_keeps_measurements_terminal():
-    converted_circuit = _circuit_with_intermediate_measurement().to_other_language(
-        Language.BRAKET
-    )
-
-    assert [
-        instruction.operator.name for instruction in converted_circuit.instructions
-    ] == ["X", "X", "Measure"]
 
 
 @pytest.fixture
@@ -1843,3 +2340,157 @@ def test_cirq_custom_gate_transpilation(size: int):
     cc = c.to_other_language(Language.CIRQ)
     ccc = QCircuit.from_other_language(cc)
     assert matrix_eq(m, ccc.to_matrix())
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_global_phase_and_unused_qubits(language: Language):
+    circuit = QCircuit([X(0)], nb_qubits=3)
+    circuit.input_g_phase = 0.37
+    original = deepcopy(circuit)
+    expected = np.exp(0.37j) * np.kron(X(0).to_canonical_matrix(), np.eye(4))
+    np.testing.assert_allclose(
+        reference_unitary(circuit), expected, atol=1e-12, rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language), expected, atol=1e-10, rtol=1e-10
+    )
+    assert circuit == original
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('skip_pre_measure', [False, True])
+def test_translation_dynamic_basis_change(language: Language, skip_pre_measure: bool):
+    from mpqp import HadamardBasis
+
+    circuit = QCircuit(
+        [H(2), H(0), BasisMeasure([2, 0], shots=16, basis=HadamardBasis())], nb_qubits=3
+    )
+    original = deepcopy(circuit)
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language, skip_pre_measure=skip_pre_measure),
+        reference_unitary(circuit, include_pre_measure=not skip_pre_measure),
+        atol=1e-10,
+        rtol=1e-10,
+    )
+    assert circuit == original
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_empty_circuit_with_declared_qubits(language: Language):
+    np.testing.assert_allclose(
+        translated_unitary(QCircuit(3), language), np.eye(8), atol=1e-12, rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_barrier_preserves_quantum_state(language: Language):
+    circuit = QCircuit([H(0), Barrier(), CNOT(0, 1)])
+    np.testing.assert_allclose(
+        translated_unitary(circuit, language),
+        reference_unitary(circuit),
+        atol=1e-10,
+        rtol=1e-10,
+    )
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_native_translation_and_zero_shots():
+    import mimiqcircuits as mc
+
+    from mpqp.gates import Rxx
+
+    circuit = QCircuit([Rxx(0.3, 2, 0), BasisMeasure(shots=0)], nb_qubits=4)
+    translated = circuit.to_other_language(Language.MIMIQ, skip_measurements=True)
+    assert isinstance(next(iter(translated)).operation, mc.GateRXX)
+    assert translated.num_qubits() == 4
+    assert not any(isinstance(i.operation, mc.Measure) for i in translated)
+    assert isinstance(circuit.to_other_language(Language.MIMIQ), mc.Circuit)
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_translation_rejects_zero_qubits():
+    with pytest.raises(ValueError, match='at least one qubit'):
+        QCircuit(0).to_other_language(Language.MIMIQ)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('skip_pre_measure', [False, True])
+def test_mimiq_translation_can_omit_expectation_measurement(skip_pre_measure: bool):
+    import mimiqcircuits as mc
+
+    from tests._translation import mimiq_circuit_unitary
+
+    measurement = ExpectationMeasure(Observable([1.0, -1.0, -1.0, 1.0]), [1, 0])
+    circuit = QCircuit([H(0), measurement])
+    original = deepcopy(circuit)
+    translated = circuit.to_other_language(
+        Language.MIMIQ,
+        skip_measurements=True,
+        skip_pre_measure=skip_pre_measure,
+    )
+    expected = QCircuit([H(0)] if skip_pre_measure else [H(0), SWAP(0, 1)], nb_qubits=2)
+
+    np.testing.assert_allclose(
+        mimiq_circuit_unitary(translated, 2),
+        reference_unitary(expected),
+        atol=1e-12,
+        rtol=1e-12,
+    )
+    assert not any(isinstance(i.operation, mc.Measure) for i in translated)
+    assert circuit == original
+
+
+@pytest.mark.provider('mimiq')
+def test_mimiq_translation_rejects_unskipped_expectation_measurement():
+    circuit = QCircuit([H(0), ExpectationMeasure(Observable([1.0, -1.0]))])
+    with pytest.raises(NotImplementedError, match='BasisMeasure only'):
+        circuit.to_other_language(Language.MIMIQ)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('target_bit', [None, 0, 3])
+@pytest.mark.parametrize('skip_measurements', [False, True])
+def test_mimiq_translation_preserves_classical_width(
+    target_bit: Optional[int], skip_measurements: bool
+):
+    import mimiqcircuits as mc
+
+    circuit = QCircuit([H(0)], nb_cbits=4)
+    if target_bit is not None:
+        circuit.add(BasisMeasure([0], [target_bit], shots=16))
+    original = deepcopy(circuit)
+    translated = circuit.to_other_language(
+        Language.MIMIQ, skip_measurements=skip_measurements
+    )
+    assert translated.num_bits() == 4
+    measurements = [i for i in translated if isinstance(i.operation, mc.Measure)]
+    expected_targets = (
+        [] if skip_measurements or target_bit is None else [((0,), (target_bit,))]
+    )
+    assert [(i.qubits, i.bits) for i in measurements] == expected_targets
+    measured_bits = {bit for i in measurements for bit in i.bits}
+    assert all(
+        measured_bits.isdisjoint(i.bits)
+        for i in translated
+        if not isinstance(i.operation, mc.Measure)
+    )
+    assert circuit == original
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_keeps_measurements_terminal(language: Language):
+    flags = translation_measurement_flags(
+        _circuit_with_intermediate_measurement(), language
+    )
+    assert sum(flags) == 1
+    assert flags[-1]
+    assert not any(flags[:-1])
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+def test_translation_can_omit_measurements(language: Language):
+    flags = translation_measurement_flags(
+        _circuit_with_intermediate_measurement(), language, skip_measurements=True
+    )
+    assert flags
+    assert not any(flags)

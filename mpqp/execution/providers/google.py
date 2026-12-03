@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Union, cast
 
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.gates.native_gates import NativeGate
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from cirq.circuits.circuit import Circuit as CirqCircuit
     from cirq.sim.sparse_simulator import Simulator
     from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
+    from cirq_ionq import Job as IonQJob
     from cirq_ionq import Service
 
 from mpqp import Language
@@ -249,14 +250,16 @@ def run_cirq_observable(
         expectation_values = {}
         for obs in job.measure.observables:
 
-            if obs.pre_transpiled is None:
+            if job.device not in obs.pre_transpiled:
                 cirq_obs = obs.to_other_language(
                     language=Language.CIRQ, circuit=circuit
                 )
+                obs.pre_transpiled[job.device] = cirq_obs
             else:
-                cirq_obs = obs.pre_transpiled
-                if TYPE_CHECKING:
-                    assert type(cirq_obs) in (CirqPauliSum, CirqPauliString)
+                cirq_obs = obs.pre_transpiled[job.device]
+            if not isinstance(cirq_obs, (CirqPauliSum, CirqPauliString)):
+                raise TypeError("Expected a Cirq PauliSum or PauliString observable.")
+            cirq_obs = cast(Union[CirqPauliSum, CirqPauliString], cirq_obs)
             job.status = JobStatus.RUNNING
             from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
 
@@ -327,6 +330,21 @@ def run_cirq_observable(
     )
 
 
+def _get_ionq_result(ionq_job: IonQJob, job: Job) -> CirqResult:
+    """Retrieve exactly one IonQ result, accepting scalar and list responses."""
+    results = ionq_job.results()
+    if isinstance(results, list):
+        if len(results) != 1:
+            job.status = JobStatus.ERROR
+            raise NotImplementedError(
+                "Can't retrieve remote result for a Google IonQ job with multiple results."
+            )
+        result = results[0]
+    else:
+        result = results
+    return result.to_cirq_result()
+
+
 def run_cirq_observable_remote(
     job: Job, circuit: "CirqCircuit", service: "Service"
 ) -> Result:
@@ -367,14 +385,8 @@ def run_cirq_observable_remote(
         job_ids.append(ionq_job.job_id())
         job.id = job_ids[0] if len(job_ids) == 1 else list(job_ids)
 
-        ionq_results = ionq_job.results()
-        if len(ionq_results) != 1:
-            job.status = JobStatus.ERROR
-            raise NotImplementedError(
-                "Can't retrieve remote result for a Google IonQ job with multiple results."
-            )
         local_result = extract_result_SAMPLE(
-            ionq_results[0].to_cirq_result(),
+            _get_ionq_result(ionq_job, job),
             job,
         )
         assert isinstance(local_result, Result)
@@ -429,10 +441,7 @@ def run_google_remote(job: Job) -> Result:
     if TYPE_CHECKING:
         assert isinstance(job.circuit, QCircuit)
 
-    if job.circuit.transpiled_circuit is None:
-        job_CirqCircuit = job.circuit.to_other_device(job.device)
-    else:
-        job_CirqCircuit = job.circuit.transpiled_circuit
+    job_CirqCircuit = job.circuit.transpiled_for_device(job.device)
 
     if TYPE_CHECKING:
         assert isinstance(job_CirqCircuit, CirqCircuit)
@@ -452,13 +461,7 @@ def run_google_remote(job: Job) -> Result:
             )
             job.id = ionq_job.job_id()
 
-            ionq_results = ionq_job.results()
-            if len(ionq_results) != 1:
-                raise NotImplementedError(
-                    "Can't retrieve remote result for a Google IonQ job with multiple results."
-                )
-
-            cirq_result = ionq_results[0].to_cirq_result()
+            cirq_result = _get_ionq_result(ionq_job, job)
 
             job.status = JobStatus.DONE
             return extract_result_SAMPLE(cirq_result, job)
@@ -503,10 +506,7 @@ def run_local(job: Job) -> Result:
     if job.device.is_processor():
         return run_local_processor(job)
 
-    if job.circuit.transpiled_circuit is None:
-        cirq_circuit = job.circuit.to_other_device(job.device)
-    else:
-        cirq_circuit = job.circuit.transpiled_circuit
+    cirq_circuit = job.circuit.transpiled_for_device(job.device)
 
     if TYPE_CHECKING:
         assert isinstance(cirq_circuit, CirqCircuit)
@@ -569,10 +569,7 @@ def run_local_processor(job: Job) -> Result:
     if TYPE_CHECKING:
         assert isinstance(job.circuit, QCircuit)
 
-    if job.circuit.transpiled_circuit is None:
-        cirq_circuit = job.circuit.to_other_device(job.device)
-    else:
-        cirq_circuit = job.circuit.transpiled_circuit
+    cirq_circuit = job.circuit.transpiled_for_device(job.device)
 
     if TYPE_CHECKING:
         assert isinstance(cirq_circuit, CirqCircuit)

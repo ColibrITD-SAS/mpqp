@@ -18,13 +18,16 @@ return the corresponding job id and :class:`~mpqp.execution.job.Job` object.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from copy import deepcopy
 from itertools import pairwise
-from numbers import Complex
 from textwrap import indent
-from typing import TYPE_CHECKING, Iterable, Optional, Sequence, overload
+from typing import TYPE_CHECKING, Literal, Optional, Sequence, Union, overload
 
 import numpy as np
 
+from mpqp.core._types import BindingParameters
+from mpqp.core.binding import CircuitBinding
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.breakpoint import Breakpoint
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
@@ -42,7 +45,7 @@ from mpqp.execution.devices import (
     IBMDevice,
     QUANTINUUMDevice,
 )
-from mpqp.execution.job import Job, JobStatus, JobType
+from mpqp.execution.job import ExecutionMode, Job, JobStatus, JobType
 from mpqp.execution.providers.atos import run_atos, submit_QLM
 from mpqp.execution.providers.aws import run_braket, submit_job_braket
 from mpqp.execution.providers.azure import run_azure, submit_job_azure
@@ -60,10 +63,48 @@ from mpqp.tools.display import state_vector_ket_shape
 from mpqp.tools.errors import DeviceJobIncompatibleError, RemoteExecutionError
 from mpqp.tools.generics import OneOrMany, find_index, flatten
 
-if TYPE_CHECKING:
-    from sympy import Expr
+BatchValuesInput = Optional[Union[BindingParameters, Sequence[BindingParameters]]]
 
-    from mpqp.core.binding import CircuitBinding
+
+def prepare_run_batch_inputs(
+    circuits: list[QCircuit],
+    values: BatchValuesInput,
+) -> tuple[list[QCircuit], list[Optional[BindingParameters]]]:
+    """Pair circuits with parameter mappings, broadcasting singleton inputs.
+
+    Args:
+        circuits: Circuits to execute in input order.
+        values: One mapping shared by all circuits, a sequence of mappings,
+            or ``None`` to use the circuits' current parameters.
+
+    Returns:
+        Equally sized lists of circuits and their parameter mappings. A single
+        circuit or a single mapping is repeated to match the other input.
+
+    Raises:
+        ValueError: If the input lengths cannot be broadcast.
+    """
+
+    if values is None:
+        return circuits, [None] * len(circuits)
+
+    if isinstance(values, Mapping):
+        return circuits, [values] * len(circuits)
+    values_list: list[Optional[BindingParameters]] = list(values)
+
+    if len(circuits) == 1 and len(values_list) > 1:
+        return [circuits[0] for _ in range(len(values_list))], values_list
+
+    if len(values_list) == 1 and len(circuits) > 1:
+        return circuits, [values_list[0]] * len(circuits)
+
+    if len(values_list) == len(circuits):
+        return circuits, values_list
+
+    raise ValueError(
+        "In BATCH mode, number of circuits must match number of values dicts "
+        f"Got {len(circuits)} circuits and {len(values_list)} values sets."
+    )
 
 
 def adjust_measure(
@@ -226,7 +267,8 @@ def adjust_measure(
 def generate_job(
     circuit: QCircuit | CircuitBinding,
     device: AvailableDevice,
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: Optional[BindingParameters] = None,
+    exec_mode: ExecutionMode = ExecutionMode.JOB,
 ) -> Job:
     """Creates the Job of appropriate type and containing the information needed
     for the execution of the circuit.
@@ -239,34 +281,49 @@ def generate_job(
         circuit: Circuit to be run.
         device: Device on which the circuit will be run.
         values: Set of values to substitute for symbolic variables.
+        exec_mode: Execution mode, defaulting to JOB.
 
     Returns:
         The Job containing information about the execution of the circuit.
     """
+    exec_mode = Job.validate_mode(exec_mode, device)
     from ..core.binding import CircuitBinding
+
+    if isinstance(circuit, QCircuit):
+        circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]
 
     if values is not None:
         if isinstance(circuit, CircuitBinding):
             raise ValueError("values must be specified in CircuitBinding")
+        template = circuit
         circuit = circuit.subs(values)
+        if device in template.transpiled_circuit:
+            circuit.transpiled_circuit[device] = template.transpiled_for_device(
+                device, values=values
+            )
+            circuit.transpiled_noise_model = deepcopy(template.transpiled_noise_model)
 
     if isinstance(circuit, CircuitBinding):
-        job = Job(circuit.job_type, circuit, device)
+        job = Job(circuit.job_type, circuit, device, mode=exec_mode)
         return job
 
     m_list = circuit.measurements
     nb_meas = len(m_list)
 
     if nb_meas == 0:
-        job = Job(JobType.STATE_VECTOR, circuit, device)
+        job = Job(JobType.STATE_VECTOR, circuit, device, mode=exec_mode)
+
     elif nb_meas == 1:
         measurement = m_list[0]
         if isinstance(measurement, BasisMeasure):
-            if measurement.shots <= 0:
-                job = Job(JobType.STATE_VECTOR, circuit, device)
-            else:
-                job = Job(JobType.SAMPLE, circuit, device)
+            job = (
+                Job(JobType.STATE_VECTOR, circuit, device, mode=exec_mode)
+                if measurement.shots <= 0
+                else Job(JobType.SAMPLE, circuit, device, mode=exec_mode)
+            )
+
         elif isinstance(measurement, ExpectationMeasure):
+            prepared_circuit = circuit
             m = adjust_measure(
                 measurement,
                 circuit,
@@ -274,11 +331,27 @@ def generate_job(
             )
             circuit = circuit.without_measurements(deep_copy=False)
             circuit.add(m)
+            # Provider caches already use this observable target convention.
+            # Adjusting metadata must not discard an existing native binding.
+            if device in prepared_circuit.transpiled_circuit:
+                circuit.transpiled_circuit[device] = (
+                    prepared_circuit.transpiled_circuit[device]
+                )
+                circuit.transpiled_noise_model = prepared_circuit.transpiled_noise_model
+                templates = (
+                    prepared_circuit._transpilation_templates  # pyright: ignore[reportPrivateUsage]
+                )
+                if device in templates:
+                    circuit._transpilation_templates.update(  # pyright: ignore[reportPrivateUsage]
+                        {device: templates[device]}
+                    )
             job = Job(
                 JobType.OBSERVABLE,
                 circuit,
                 device,
+                mode=exec_mode,
             )
+
         else:
             raise NotImplementedError(
                 f"Measurement type {type(measurement)} not handled"
@@ -289,6 +362,9 @@ def generate_job(
             "circuit."
         )
 
+    if values is not None and device.is_remote():
+        job.values = values
+
     return job
 
 
@@ -297,15 +373,21 @@ def _run_diagonal_observables(
     exp_measure: ExpectationMeasure,
     device: AvailableDevice,
     observable_job: Job,
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: Optional[BindingParameters] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> Result:
-
     adapted_circuit = circuit.without_measurements(deep_copy=False)
     adapted_circuit.add(BasisMeasure(exp_measure.targets, shots=exp_measure.shots))
 
-    result = _run_single(adapted_circuit, device, values, False, provider_params)
-
+    result = _run_single(
+        adapted_circuit,
+        device,
+        values,
+        False,
+        mode=mode,
+        provider_params=provider_params,
+    )
     return _compute_result_diagonal_observables(result, exp_measure, observable_job)
 
 
@@ -359,8 +441,9 @@ def _compute_result_diagonal_observables(
 def _run_single(
     circuit: QCircuit,
     device: AvailableDevice,
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: Optional[BindingParameters] = None,
     display_breakpoints: bool = True,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> Result:
     """Runs the circuit on the ``backend``. If the circuit depends on variables,
@@ -407,12 +490,17 @@ def _run_single(
         for k in range(len(circuit.breakpoints)):
             display_kth_breakpoint(circuit, k, device)
 
-    job = generate_job(circuit, device, values)
+    job = generate_job(circuit, device, values, mode)
     job.status = JobStatus.INIT
+
     if len(circuit.measurements) == 1:
         measure = circuit.measurements[0]
         if isinstance(measure, ExpectationMeasure):
-            if measure.optim_diagonal and measure.only_diagonal_observables():
+            if (
+                measure.optim_diagonal
+                and measure.only_diagonal_observables()
+                and device not in circuit.transpiled_circuit
+            ):
                 if (measure.shots == 0 and not device.supports_state_vector()) or (
                     measure.shots != 0 and not device.supports_samples()
                 ):
@@ -427,7 +515,13 @@ def _run_single(
                     )
                 else:
                     return _run_diagonal_observables(
-                        circuit, measure, device, job, values, provider_params
+                        circuit,
+                        measure,
+                        device,
+                        job,
+                        values,
+                        mode,
+                        provider_params,
                     )
 
     if len(circuit.noises) != 0:
@@ -441,13 +535,24 @@ def _run_single(
             raise NotImplementedError(f"Noisy simulations not supported on {device}.")
 
     if isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
+        from mpqp.execution.providers.ibm import run_remote_ibm_batch
+
         if provider_params is not None and not isinstance(
             provider_params, QiskitParams
         ):
             raise ValueError(
                 f"provider_params should be QiskitParam not {type(provider_params)}"
             )
+
+        if job.mode == ExecutionMode.BATCH and device.is_remote():
+            batch_results = run_remote_ibm_batch([job], provider_params)
+            return batch_results[0]
+
         result = run_ibm(job, provider_params)
+        if not isinstance(result, Result):
+            raise TypeError("A single circuit execution must return a Result.")
+        return result
+
     elif isinstance(device, ATOSDevice):
         return run_atos(job)
     elif isinstance(device, AWSDevice):
@@ -458,32 +563,30 @@ def _run_single(
                 "`provider_params` must be a `BraketParams` instance, "
                 f"not `{type(provider_params).__name__}`."
             )
-        result = run_braket(job, provider_params)
+        result = run_braket(job, provider_params=provider_params)
+        if not isinstance(result, Result):
+            raise TypeError("A single circuit execution must return a Result.")
+        return result
     elif isinstance(device, GOOGLEDevice):
         return run_google(job)
     elif isinstance(device, AZUREDevice):
         return run_azure(job)
+
     elif isinstance(device, QUANTINUUMDevice):
         if provider_params is not None and not isinstance(
             provider_params, QuantinuumParams
         ):
-            raise TypeError(
-                "`provider_params` must be a `QuantinuumParams` instance, "
-                f"not `{type(provider_params).__name__}`."
-            )
+            raise TypeError("provider_params must be a QuantinuumParams instance.")
         return run_quantinuum(job, provider_params)
     else:
         raise NotImplementedError(f"Device {device} not handled")
-
-    if TYPE_CHECKING:
-        assert isinstance(result, Result)
-    return result
 
 
 def _run_circuit_binding(
     circuit_binding: CircuitBinding,
     device: AvailableDevice,
     display_breakpoints: bool = True,
+    mode: ExecutionMode = ExecutionMode.JOB,
     provider_params: Optional[ProviderParams] = None,
 ) -> BatchResult:
     """Execute every expansion of a circuit binding on one device.
@@ -494,6 +597,8 @@ def _run_circuit_binding(
         device: Device on which all binding executions are run.
         display_breakpoints: Whether breakpoints should be displayed. Breakpoint
             display for bindings is currently not implemented.
+        mode: Execution mode propagated to provider jobs and fallbacks.
+        provider_params: Provider-specific execution configuration.
 
     Returns:
         A batch containing one result per resolved binding execution.
@@ -527,20 +632,23 @@ def _run_circuit_binding(
         ):
             raise NotImplementedError(f"Noisy simulations not supported on {device}.")
 
-    # Only references are retained; structural comparisons remain lazy.
+    execution_mode = Job.validate_mode(mode, device)
+
     plan = circuit_binding._unroll_with_inputs()  # pyright: ignore[reportPrivateUsage]
-    job = generate_job(circuit_binding, device)
+    job = generate_job(circuit_binding, device, exec_mode=execution_mode)
     job._binding_executions = plan.executions  # pyright: ignore[reportPrivateUsage]
 
     if isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
-        if not (provider_params is None or isinstance(provider_params, QiskitParams)):
+        if provider_params is not None and not isinstance(
+            provider_params, QiskitParams
+        ):
             raise ValueError(
-                f"IBM runs only handles QiskitParams got: {type(provider_params)}"
+                f"provider_params should be QiskitParams, not {type(provider_params)}"
             )
-        result = run_ibm(job, qiskit_params=provider_params)
-    elif isinstance(device, ATOSDevice):
-        raise NotImplementedError(f"Device {device} not handled")
-        result = run_atos(jobs)  # TODO
+        result = run_ibm(
+            job,
+            provider_params,
+        )
     elif isinstance(device, AWSDevice):
         if provider_params is not None and not isinstance(
             provider_params, BraketParams
@@ -550,12 +658,23 @@ def _run_circuit_binding(
                 f"not `{type(provider_params).__name__}`."
             )
         result = run_braket(job, provider_params)
-    elif isinstance(device, GOOGLEDevice):
-        raise NotImplementedError(f"Device {device} not handled")
-        result = run_google(jobs)  # TODO
-    elif isinstance(device, AZUREDevice):
-        raise NotImplementedError(f"Device {device} not handled")
-        result = run_azure(jobs)  # TODO
+    elif isinstance(device, (ATOSDevice, GOOGLEDevice, AZUREDevice, QUANTINUUMDevice)):
+        results: list[Result] = []
+        for circuit, values, measurement in plan.executions:
+            executable = circuit.without_measurements()
+            if measurement is not None:
+                executable.add(deepcopy(measurement))
+            results.append(
+                _run_single(
+                    executable,
+                    device,
+                    values,
+                    display_breakpoints,
+                    mode=execution_mode,
+                    provider_params=provider_params,
+                )
+            )
+        result = BatchResult(results)
     else:
         raise NotImplementedError(f"Device {device} not handled")
 
@@ -578,9 +697,10 @@ def _run_circuit_binding(
 def run(
     circuit: CircuitBinding | OneOrMany[QCircuit],
     device: Sequence[AvailableDevice],
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -588,9 +708,10 @@ def run(
 def run(
     circuit: CircuitBinding,
     device: OneOrMany[AvailableDevice],
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: Optional[BindingParameters] = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -598,9 +719,10 @@ def run(
 def run(
     circuit: Sequence[QCircuit],
     device: OneOrMany[AvailableDevice],
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> BatchResult: ...
 
 
@@ -608,37 +730,62 @@ def run(
 def run(
     circuit: QCircuit,
     device: AvailableDevice,
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
+    mode: Literal[ExecutionMode.JOB, ExecutionMode.SESSION] = ExecutionMode.JOB,
 ) -> Result: ...
+
+
+@overload
+def run(
+    circuit: QCircuit,
+    device: AvailableDevice,
+    values: BatchValuesInput = None,
+    display_breakpoints: bool = True,
+    provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
+) -> Result | BatchResult: ...
 
 
 def run(
     circuit: OneOrMany[QCircuit] | CircuitBinding,
     device: OneOrMany[AvailableDevice],
-    values: "Optional[dict[Expr | str, Complex]]" = None,
+    values: BatchValuesInput = None,
     display_breakpoints: bool = True,
     provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> Result | BatchResult:
-    """Runs the circuit on the backend, or list of backend, provided in
-    parameter.
+    """Run circuits on one or more devices and wait for their results.
 
     If the circuit contains symbolic variables (see section :ref:`VQA` for more
-    information on them), the ``values`` parameter is used perform the necessary
+    information on them), the ``values`` parameter is used to perform the necessary
     substitutions.
 
     Args:
-        circuit: Circuit, or list of circuits, to be run.
-        device: Device, or list of devices, on which the circuit will be run.
-        values: Set of values to substitute symbolic variables. Defaults to ``{}``.
+        circuit: Circuit, sequence of circuits, or :class:`~mpqp.core.binding.CircuitBinding`
+            to execute.
+        device: Device or sequence of devices. For ordinary circuits, BATCH mode
+            requires exactly one device.
+        values: Set of values to substitute symbolic variables to retain the circuit's current
+            parameters. BATCH mode also accepts a sequence of mappings.
         display_breakpoints: If ``False``, breakpoints will be disabled. Each
             breakpoint adds an execution of the circuit(s), so you may use this
             option for performance if need be.
-        provider_params: Provider's specific parameters, mainly for remote runs
+        provider_params: Provider's specific parameters, mainly for remote runs.
+        mode: Execution mode from :class:`~mpqp.execution.job.ExecutionMode`.
+            Defaults to JOB. SESSION requires a remote IBM backend.
 
     Returns:
-        The Result containing information about the measurement required.
+        A Result for one circuit and device; a BatchResult for BATCH mode,
+        sequences, or CircuitBinding, including a single execution.
+
+    Raises:
+        TypeError: If mode is not an ExecutionMode.
+        ValueError: If inputs cannot be broadcast or violate the execution mode's
+            restrictions. Remote IBM batches require observable jobs and do not
+            support Q-CTRL functions.
+        DeviceJobIncompatibleError: If the device does not support the computation.
 
     Examples:
         >>> c = QCircuit(
@@ -694,45 +841,123 @@ def run(
         >>> qp = QiskitParams(instance=ibm_instance) # doctest: +SKIP
         >>> run(c2, IBMDevice.IBM_FEZ, provider_params=qp) # doctest: +SKIP
 
+        Sweep one circuit over two parameter mappings on a local simulator:
+
+        >>> from sympy import symbols
+        >>> from mpqp.execution import ExecutionMode
+        >>> angle = symbols("angle")
+        >>> template = QCircuit([Ry(angle, 0), ExpectationMeasure(Observable(pZ))])
+        >>> sweep = run(  # doctest: +QISKIT
+        ...     template, IBMDevice.AER_SIMULATOR,
+        ...     values=({angle: 0.0}, {angle: np.pi}), mode=ExecutionMode.BATCH,
+        ... )
+        >>> np.allclose([r.expectation_values for r in sweep], [1.0, -1.0])  # doctest: +QISKIT
+        True
     """
 
-    if not isinstance(circuit, (QCircuit, Iterable)):
+    devices = flatten(device)
+    for target_device in devices:
+        mode = Job.validate_mode(mode, target_device)
+
+    if isinstance(circuit, CircuitBinding):
         if values is not None:
-            raise ValueError("values must be specified in CircuitBinding")
-        if isinstance(device, Iterable):
-            binding_results: list[Result] = []
-            for dev in flatten(device):
-                result = _run_circuit_binding(
-                    circuit, dev, display_breakpoints, provider_params
+            raise ValueError("values must be specified inside CircuitBinding")
+        results: list[Result] = []
+        for target_device in devices:
+            batch = _run_circuit_binding(
+                circuit,
+                target_device,
+                display_breakpoints,
+                mode=mode,
+                provider_params=provider_params,
+            )
+            results.extend(batch.results)
+        return BatchResult(results)
+
+    circuits = flatten(circuit)
+
+    if mode == ExecutionMode.BATCH:
+        if len(devices) != 1:
+            raise ValueError(
+                "Batch mode is only defined for a single backend, but got "
+                f"{len(devices)} devices."
+            )
+
+        per_run_circuits, per_run_values = prepare_run_batch_inputs(circuits, values)
+        target_device = devices[0]
+        jobs = [
+            generate_job(circ, target_device, per_run_values[i], mode)
+            for i, circ in enumerate(per_run_circuits)
+        ]
+
+        if isinstance(target_device, IBMDevice) and target_device.is_remote():
+            from mpqp.execution.providers.ibm import run_remote_ibm_batch
+
+            for job in jobs:
+                if job.job_type != JobType.OBSERVABLE:
+                    raise ValueError(
+                        "IBM batch execution supports only observable jobs "
+                        f"(found {job.job_type} in circuit "
+                        f"'{getattr(job.circuit, 'label', None)}')."
+                    )
+            if provider_params is not None and not isinstance(
+                provider_params, QiskitParams
+            ):
+                raise TypeError(
+                    "`provider_params` must be a `QiskitParams` instance, "
+                    f"not `{type(provider_params).__name__}`."
                 )
-                binding_results.extend(result.results)
-            return BatchResult(binding_results)
-        return _run_circuit_binding(
-            circuit, device, display_breakpoints, provider_params
+            return run_remote_ibm_batch(jobs, provider_params)
+
+        return BatchResult(
+            [
+                _run_single(
+                    circ,
+                    target_device,
+                    per_run_values[i],
+                    display_breakpoints,
+                    mode=mode,
+                    provider_params=provider_params,
+                )
+                for i, circ in enumerate(per_run_circuits)
+            ]
         )
 
-    if isinstance(circuit, Iterable) or isinstance(device, Iterable):
-        devices = flatten(device)
-        results: list[Result] = []
-        for i, circ in enumerate(flatten(circuit)):
-            for dev in devices:
-                result = _run_single(
-                    circ, dev, values, display_breakpoints, provider_params
-                )
-                # Display names belong to results, not to the circuit metadata
-                # used for structural matching.
-                if circ.label is None and result.label is None:
-                    result.label = f"circuit {i + 1}"
-                results.append(result)
-        return BatchResult(results)
-    return _run_single(circuit, device, values, display_breakpoints, provider_params)
+    if values is not None and not isinstance(values, Mapping):
+        raise ValueError(
+            "A sequence of parameter mappings requires ExecutionMode.BATCH."
+        )
+    results = [
+        _run_single(
+            circ,
+            target_device,
+            values,
+            display_breakpoints,
+            mode=mode,
+            provider_params=provider_params,
+        )
+        for circ in circuits
+        for target_device in devices
+    ]
+    if (
+        len(results) == 1
+        and isinstance(circuit, QCircuit)
+        and isinstance(device, AvailableDevice)
+    ):
+        return results[0]
+    for i, circ in enumerate(circuits):
+        for result in results[i * len(devices) : (i + 1) * len(devices)]:
+            if circ.label is None and result.label is None:
+                result.label = f"circuit {i + 1}"
+    return BatchResult(results)
 
 
 def submit(
     circuit: QCircuit,
     device: AvailableDevice,
-    values: Optional[dict[Expr | str, Complex]] = None,
+    values: Optional[BindingParameters] = None,
     provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> tuple[str | list[str], Job]:
     """Submit the job related to the circuit on the remote backend provided in
     parameter. The submission returns a ``job_id`` that can be used to retrieve
@@ -751,10 +976,14 @@ def submit(
         device: Remote device to which the circuit will be submitted.
         values: Values to substitute for symbolic variables. Defaults to ``{}``.
         provider_params: Provider's specific parameters for remote submissions
+        mode: Execution mode from :class:`~mpqp.execution.job.ExecutionMode`.
 
     Returns:
         The job id or ids provided by the remote device after
         submission and the associated MPQP job.
+
+    Raises:
+        ValueError: If BATCH is requested. Use :func:`run` for batch execution.
 
     Example:
         >>> circuit = QCircuit([H(0), CNOT(0,1), BasisMeasure([0,1], shots=10)])
@@ -768,6 +997,11 @@ def submit(
         Unlike :func:`run`, you can only submit on one device at a time.
     """
 
+    if mode == ExecutionMode.BATCH:
+        raise ValueError(
+            "submit() does not support BATCH mode. "
+            "Use run(..., mode=ExecutionMode.BATCH) instead."
+        )
     if values is None:
         values = {}
     if not device.is_remote():
@@ -775,17 +1009,35 @@ def submit(
             "submit(...) function is only made for remote device."
         )
 
-    job = generate_job(circuit, device, values)
+    job = generate_job(circuit, device, values, mode)
     job.status = JobStatus.INIT
 
     if isinstance(device, IBMDevice):
+        # TODO: we said that provider specific stuff should only go into the provider specific execution file ,
+        #  here ibm.py, to keep the logic simple on runner.py
         if provider_params is not None and not isinstance(
             provider_params, QiskitParams
         ):
             raise ValueError(
                 f"provider_params should be QiskitParam not {type(provider_params)}"
             )
-        job_id, _ = submit_remote_ibm(job, provider_params)
+
+        if mode == ExecutionMode.SESSION:
+            from mpqp.execution.connection.ibm_connection import (
+                get_backend,
+                get_or_create_ibm_session,
+            )
+            from mpqp.execution.providers.ibm import submit_remote_ibm_session
+
+            instance = provider_params.instance if provider_params is not None else None
+            backend = get_backend(device, instance)
+            session = get_or_create_ibm_session(backend)
+            job_id, _ = submit_remote_ibm_session(
+                job, session, backend, provider_params
+            )
+        else:
+            job_id, _ = submit_remote_ibm(job, provider_params)
+
     elif isinstance(device, ATOSDevice):
         job_id, _ = submit_QLM(job)
     elif isinstance(device, AWSDevice):

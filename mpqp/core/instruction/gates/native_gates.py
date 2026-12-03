@@ -40,7 +40,9 @@ from mpqp.tools.maths import (
 
 if TYPE_CHECKING:
     from braket.circuits import FreeParameterExpression
+    from mimiqcircuits import Gate as MimiqGate
     from qiskit._accelerate.circuit import Parameter, ParameterExpression
+    from symengine import Basic as MimiqParameter
     from sympy import Expr
 
 # pylance doesn't handle well Expr, so a lot of "type:ignore" will happen in
@@ -146,6 +148,14 @@ def _sympy_to_braket_param(
         return float(val)
 
 
+def _sympy_to_mimiq_param(value: Expr | float) -> MimiqParameter | float:
+    """Use native SDK symbols so MIMIQ can discover and bind variables."""
+    from symengine import sympify
+    from sympy import Expr
+
+    return sympify(value) if isinstance(value, Expr) else value
+
+
 class NativeGate(Gate, SimpleClassReprABC):
     """The standard on which we rely, OpenQASM, comes with a set of gates
     supported by default. More complicated gates can be defined by the user.
@@ -155,6 +165,12 @@ class NativeGate(Gate, SimpleClassReprABC):
         targets: List of indices referring to the qubits on which the gate will
             be applied.
         label: Label used to identify the gate.
+
+    Example:
+        >>> H.mimiq_gate.__name__  # doctest: +MIMIQ
+        'GateH'
+        >>> H(0).to_other_language(Language.MIMIQ)  # doctest: +MIMIQ
+        H
     """
 
     qlm_aqasm_keyword: str
@@ -249,6 +265,11 @@ class NativeGate(Gate, SimpleClassReprABC):
         """Returns the corresponding ``cirq`` class for this gate."""
         raise NotImplementedError
 
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        """Return the native MIMIQ gate constructor, when available."""
+        raise NotImplementedError
+
 
 class RotationGate(NativeGate, ParametrizedGate, SimpleClassReprABC):
     """Many gates can be classified as a simple rotation gate, around a specific
@@ -288,6 +309,13 @@ class RotationGate(NativeGate, ParametrizedGate, SimpleClassReprABC):
         language: Language = Language.QISKIT,
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
+
+        if language == Language.MIMIQ:
+            if isinstance(self, ControlledGate):
+                return ControlledGate.to_other_language(
+                    self, language, qiskit_parameters
+                )
+            return self.mimiq_gate(_sympy_to_mimiq_param(self.theta))
 
         try:
             theta = float(self.theta)
@@ -410,6 +438,13 @@ class NoParameterGate(NativeGate, SimpleClassReprABC):
         language: Language = Language.QISKIT,
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
+        if language == Language.MIMIQ:
+            if isinstance(self, ControlledGate):
+                return ControlledGate.to_other_language(
+                    self, language, qiskit_parameters
+                )
+            return self.mimiq_gate()
+
         if language == Language.QISKIT:
             return self.qiskit_gate()
         elif language == Language.BRAKET:
@@ -482,6 +517,12 @@ class Id(OneQubitNoParamGate, InvolutionGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateID
+
+        return GateID
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -512,6 +553,9 @@ class Id(OneQubitNoParamGate, InvolutionGate):
         language: Language = Language.QISKIT,
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
+        if language == Language.MIMIQ:
+            return self.mimiq_gate()
+
         if language == Language.QISKIT:
             if self.label:
                 return self.qiskit_gate(label=self.label)
@@ -546,6 +590,12 @@ class X(OneQubitNoParamGate, InvolutionGate):
          [1, 0]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateX
+
+        return GateX
 
     @classproperty
     def braket_gate(cls):
@@ -589,6 +639,12 @@ class Y(OneQubitNoParamGate, InvolutionGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateY
+
+        return GateY
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -630,6 +686,12 @@ class Z(OneQubitNoParamGate, InvolutionGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateZ
+
+        return GateZ
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -667,6 +729,12 @@ class H(OneQubitNoParamGate, InvolutionGate):
          [0.70711, -0.70711]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateH
+
+        return GateH
 
     @classproperty
     def braket_gate(cls):
@@ -709,6 +777,12 @@ class P(RotationGate, SingleQubitGate):
          [0, 0.5+0.86603j]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateP
+
+        return GateP
 
     @classproperty
     def braket_gate(cls):
@@ -839,6 +913,12 @@ class S(OneQubitNoParamGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateS
+
+        return GateS
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -881,6 +961,12 @@ class S_dagger(OneQubitNoParamGate):
          [0, -1j]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateSDG
+
+        return GateSDG
 
     @classproperty
     def braket_gate(cls):
@@ -933,6 +1019,12 @@ class T(OneQubitNoParamGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateT
+
+        return GateT
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -981,6 +1073,12 @@ class SWAP(InvolutionGate, NoParameterGate):
          [0, 0, 0, 1]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateSWAP
+
+        return GateSWAP
 
     @classproperty
     def braket_gate(cls):
@@ -1084,6 +1182,12 @@ class U(NativeGate, ParametrizedGate, SingleQubitGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateU
+
+        return GateU
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits.gates import U as braket_U
 
@@ -1176,6 +1280,11 @@ class U(NativeGate, ParametrizedGate, SingleQubitGate):
         language: Language = Language.QISKIT,
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
+        if language == Language.MIMIQ:
+            return self.mimiq_gate(
+                *(_sympy_to_mimiq_param(value) for value in self.parameters)
+            )
+
         if language == Language.QISKIT:
 
             if qiskit_parameters is None:
@@ -1249,6 +1358,12 @@ class Rx(RotationGate, SingleQubitGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRX
+
+        return GateRX
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -1296,6 +1411,12 @@ class Ry(RotationGate, SingleQubitGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRY
+
+        return GateRY
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -1340,6 +1461,12 @@ class Rz(RotationGate, SingleQubitGate):
          [0               , 0.95106+0.30902j]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRZ
+
+        return GateRZ
 
     @classproperty
     def braket_gate(cls):
@@ -1398,6 +1525,12 @@ class Rxx(RotationGate, ComposedGate):
          [-1j, 0  , 0  , 0  ]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRXX
+
+        return GateRXX
 
     @classproperty
     def braket_gate(cls):
@@ -1497,6 +1630,12 @@ class Ryy(RotationGate, ComposedGate):
          [1j, 0  , 0  , 0 ]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRYY
+
+        return GateRYY
 
     @classproperty
     def braket_gate(cls):
@@ -1601,6 +1740,12 @@ class Rzz(RotationGate, ComposedGate):
     """
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateRZZ
+
+        return GateRZZ
+
+    @classproperty
     def braket_gate(cls):
         from braket.circuits import gates
 
@@ -1700,6 +1845,12 @@ class PRX(RotationGate, SingleQubitGate, ComposedGate):
     qiskit_string = "prx"
 
     @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateR
+
+        return GateR
+
+    @classproperty
     def qiskit_gate(cls):
         from qiskit.circuit.library import RGate
 
@@ -1756,6 +1907,11 @@ class PRX(RotationGate, SingleQubitGate, ComposedGate):
         language: Language = Language.QISKIT,
         qiskit_parameters: Optional[set["Parameter"]] = None,
     ):
+
+        if language == Language.MIMIQ:
+            return self.mimiq_gate(
+                *(_sympy_to_mimiq_param(value) for value in self.parameters)
+            )
 
         theta, phi = self.parameters[0], self.parameters[1]
         try:
@@ -1824,6 +1980,12 @@ class Rk(RotationGate, SingleQubitGate):
          [0, 1.0*exp(2.0*I*pi/2**k)]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateP
+
+        return GateP
 
     @classproperty
     def braket_gate(cls):
@@ -1910,6 +2072,12 @@ class Rk_dagger(RotationGate, SingleQubitGate):
          [0, 0.98079-0.19509j]]
 
     """
+
+    @classproperty
+    def mimiq_gate(cls) -> type[MimiqGate]:
+        from mimiqcircuits import GateP
+
+        return GateP
 
     @classproperty
     def braket_gate(cls):
