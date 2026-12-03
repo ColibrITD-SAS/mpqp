@@ -2,16 +2,17 @@
 default because they require a configured Quantinuum Nexus account and project).
 """
 
+from __future__ import annotations
+
 import sys
 from collections import Counter
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import numpy.typing as npt
 import pytest
-from pytket.backends.backendresult import BackendResult
-from pytket.circuit import Circuit as tket_Circuit
 from sympy import Symbol
 
 from mpqp import (
@@ -44,6 +45,10 @@ from mpqp.execution.providers.quantinuum import check_job_compatibility
 from mpqp.execution.result import BatchResult, Result
 from mpqp.tools.errors import DeviceJobIncompatibleError
 from mpqp.tools.maths import matrix_eq
+
+if TYPE_CHECKING:
+    from pytket.backends.backendresult import BackendResult
+    from pytket.circuit import Circuit as tket_Circuit
 
 pytestmark = pytest.mark.provider("quantinuum")
 
@@ -574,6 +579,8 @@ def test_nexus_validates_parameters_before_submission(
     expected_error: type[Exception],
     message: str,
 ):
+    from pytket.circuit import Circuit as tket_Circuit
+
     theta = Symbol("theta")
     tket_circuit = tket_Circuit(1).Ry(theta, 0)
     job = Job(
@@ -602,17 +609,20 @@ def test_nexus_validates_parameters_before_submission(
 
 
 @pytest.mark.parametrize(
-    ("circuits", "parameter_bindings", "nexus_job_type"),
+    ("number_of_circuits", "parameter_bindings", "nexus_job_type"),
     [
-        ([tket_Circuit(1)] * 301, None, "compilation"),
-        ([tket_Circuit(1)], [(0, None)] * 301, "execution"),
+        (301, None, "compilation"),
+        (1, [(0, None)] * 301, "execution"),
     ],
 )
 def test_nexus_submission_rejects_more_than_300_programs(
-    circuits: list[tket_Circuit],
+    number_of_circuits: int,
     parameter_bindings: list[tuple[int, BindingParameters | None]] | None,
     nexus_job_type: str,
 ):
+    from pytket.circuit import Circuit as tket_Circuit
+
+    circuits = [tket_Circuit(1)] * number_of_circuits
     job = Job(
         JobType.SAMPLE,
         QCircuit([X(0), BasisMeasure(shots=10)]),
