@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import random
+import sys
 from copy import deepcopy
 from numbers import Complex
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
@@ -2494,3 +2496,27 @@ def test_translation_can_omit_measurements(language: Language):
     )
     assert flags
     assert not any(flags)
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.skipif(
+    "--long-local" not in sys.argv and "--long" not in sys.argv,
+    reason="LaTeX rendering requires the local document tools",
+)
+def test_display_latex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from PIL import Image
+
+    monkeypatch.chdir(tmp_path)
+    circuit = QCircuit([H(0), CNOT(0, 1), BasisMeasure()])
+    try:
+        image = circuit.display("latex")
+    except Exception:
+        error_log = tmp_path / "latex_error.log"
+        if error_log.is_file():
+            print(error_log.read_text(encoding="utf-8", errors="replace"))
+        raise
+
+    assert isinstance(image, Image.Image)
+    with image:
+        assert image.width > 0
+        assert image.height > 0

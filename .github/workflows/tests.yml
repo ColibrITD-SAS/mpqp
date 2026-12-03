@@ -94,37 +94,21 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           choco install poppler --version=26.9.0 --yes --no-progress
-      - name: Set document temporary directory
-        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
-        shell: pwsh
-        run: |
-          # Keep TeX paths free of Windows short-name '~' characters.
-          "TMPDIR=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP", "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Set up TeX Live
         if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
         uses: r-lib/actions/setup-tinytex@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2
-        env:
-          TINYTEX_VERSION: '2026.12'
-      - name: Install LaTeX packages
+      - name: Configure LaTeX
         if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          # Use a TeX-compatible temp path in this step and subsequent steps.
+          $env:TMPDIR = $env:RUNNER_TEMP
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          "TMPDIR=$env:TMPDIR", "TEMP=$env:TEMP", "TMP=$env:TMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           tlmgr update --self
           tlmgr install (Get-Content .github/tex-packages.txt)
-      - name: Check circuit rendering
-        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          pdflatex --version
-          pdftocairo -v
-          try {
-            python -c "from mpqp import QCircuit; from mpqp.gates import H, CNOT; from mpqp.measures import BasisMeasure; print(QCircuit([H(0), CNOT(0, 1), BasisMeasure()]).display('latex').size)"
-          } catch {
-            if (Test-Path -LiteralPath 'latex_error.log') { Get-Content -LiteralPath 'latex_error.log' }
-            throw
-          }
       - name: Run tests
         shell: bash
         run: |
