@@ -844,6 +844,7 @@ def get_braket_device(
          ResultType(name='Expectation', observables=['x', 'y', 'z', 'h', 'i'], minShots=10, maxShots=50000),
          ResultType(name='Variance', observables=['x', 'y', 'z', 'h', 'i'], minShots=10, maxShots=50000),
          ResultType(name='Probability', observables=None, minShots=10, maxShots=50000)]
+
     """
 
     from mpqp.tools.errors import (

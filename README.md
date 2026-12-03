@@ -53,16 +53,6 @@ Extras can be combined, for example:
 pip install "mpqp[braket,cirq]"
 ```
 
-For Amazon Braket, `setup_connections` supports existing AWS profiles and
-short-term credentials. Configuring or renewing an AWS IAM Identity Center
-profile requires AWS CLI v2, installed separately using AWS's instructions for
-Linux, macOS, or Windows. The MPQP Docker image already includes it. Configure
-an IAM Identity Center profile once, select it in MPQP, and run `aws sso login`
-later only if its session expires. Removing an existing profile connection from
-MPQP does not delete that AWS profile. See the
-[AWS Braket connection guide](docs/getting-started.rst#aws-braket) for setup and
-renewal commands.
-
 <details>
 <summary><strong>Provider SDK versions</strong></summary>
 
@@ -90,7 +80,7 @@ To get started with MPQP, you can create a quantum circuit with a few gates, and
 run it against the backend of your choice:
 
 ```python
-from mpqp import BasisMeasure, CNOT, IBMDevice, QCircuit, X, run
+from mpqp import CNOT, BasisMeasure, IBMDevice, QCircuit, X, run
 
 circuit = QCircuit([H(0), H(1), Rx(0,0), CNOT(1,2), Y(2)])
 print(circuit)

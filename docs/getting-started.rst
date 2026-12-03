@@ -251,9 +251,12 @@ before saving the connection.
 
     MPQP stores them in an AWS profile named ``mpqp-temporary`` and does not
     overwrite an existing profile that it did not create. Removing the Amazon
-    Braket connection or selecting another profile deletes ``mpqp-temporary``.
-    When the credentials expire, obtain new credentials and configure this
-    option again.
+    Braket connection or selecting another profile normally deletes
+    ``mpqp-temporary``. If the profile you select depends on
+    ``mpqp-temporary``, MPQP keeps the current configuration instead. Configure
+    that profile with credentials that do not come from ``mpqp-temporary``
+    before selecting it. When the credentials expire, obtain new credentials
+    and configure this option again.
 
 Remote simulators use the configured region. QPUs automatically use the AWS
 region where the selected device is available.
