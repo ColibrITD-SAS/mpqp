@@ -21,7 +21,7 @@ from mpqp import (
 )
 from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import ExecutionMode
-from mpqp.execution.providers.providers_params import AWSParams, QiskitParams
+from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import Result
 from mpqp.execution.vqa.optimizer import (
     OptimizableFunc,

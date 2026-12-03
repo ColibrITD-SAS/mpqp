@@ -54,7 +54,7 @@ def test_remote_sample_binding(monkeypatch, mode, binding_mode):
             return SimpleNamespace(job_id=lambda: "local-only", result=lambda: result)
 
     mode_expected = mode
-    monkeypatch.setattr(QCircuit, "to_other_device", translate)
+    monkeypatch.setattr(QCircuit, "transpiled_for_device", translate)
     monkeypatch.setattr(ibm, "get_backend", lambda *args: backend)
     monkeypatch.setattr(connection, "get_or_create_ibm_session", lambda *args: session)
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", LocalSampler)

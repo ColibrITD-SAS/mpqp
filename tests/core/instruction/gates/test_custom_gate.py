@@ -7,10 +7,16 @@ from sympy import symbols
 
 from mpqp import ATOSDevice, AWSDevice, GOOGLEDevice, IBMDevice, QCircuit, Result, run
 from mpqp.core.instruction.gates.gate import SingleQubitGate
+from mpqp.core.languages import Language
 from mpqp.execution import AvailableDevice
 from mpqp.gates import *
 from mpqp.tools.circuit import random_circuit
 from mpqp.tools.maths import is_unitary, matrix_eq, rand_orthogonal_matrix
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+    assert_mimiq_gate_matrix,
+)
 
 
 def test_custom_gate_is_unitary():
@@ -64,7 +70,9 @@ def exec_random_orthogonal_matrix(circ_size: int, device: AvailableDevice):
     result = run(c, device)
 
     # we reduce the precision because of approximation errors coming from CustomGate usage
-    assert matrix_eq(result.amplitudes, exp_state_vector, 1e-5, 1e-5)
+    assert matrix_eq(
+        result.amplitudes, np.asarray(exp_state_vector, dtype=np.float64), 1e-5, 1e-5
+    )
 
 
 @pytest.mark.provider("qiskit")
@@ -140,10 +148,22 @@ def test_custom_gate_with_random_circuit_myqlm(circ_size: int):
     exec_custom_gate_with_random_circuit(circ_size, ATOSDevice.MYQLM_PYLINALG)
 
 
+@pytest.mark.provider("myqlm")
+@pytest.mark.parametrize("seed", [1, 119])
+def test_custom_gate_with_ci_seed_myqlm(seed: int):
+    # Replay the three-qubit circuits from the CI failures.
+    exec_custom_gate_with_random_circuit(3, ATOSDevice.MYQLM_PYLINALG, seed=seed)
+
+
 def exec_custom_gate_with_random_circuit(
-    circ_size: int, device: AvailableDevice, use_all_qubits: bool = False
+    circ_size: int,
+    device: AvailableDevice,
+    use_all_qubits: bool = False,
+    seed: int | None = None,
 ):
-    random_circ = random_circuit(nb_qubits=circ_size, use_all_qubits=use_all_qubits)
+    random_circ = random_circuit(
+        nb_qubits=circ_size, use_all_qubits=use_all_qubits, seed=seed
+    )
     matrix = random_circ.to_matrix()
     custom_gate_circ = QCircuit([CustomGate(matrix, list(range(circ_size)))])
 
@@ -374,3 +394,18 @@ q: ┤ CustomGate(theta) ├
    └───────────────────┘"""
 
     assert str(CustomGate(np.array([[theta, 0], [0, 1]]), [0])) == correct_result
+
+
+MATRIX_TRANSLATION_GATES = [CustomGate(np.array([[0, 1j], [1j, 0]]), [2])]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', MATRIX_TRANSLATION_GATES)
+def test_custom_gate_forward_translation(gate: CustomGate, language: Language):
+    assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('gate', MATRIX_TRANSLATION_GATES)
+def test_mimiq_custom_gate_direct_conversion(gate: CustomGate):
+    assert_mimiq_gate_matrix(gate)

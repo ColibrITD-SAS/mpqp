@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Union, cast
 
 from mpqp.core.binding import CircuitBinding
 from mpqp.core.circuit import QCircuit
@@ -14,13 +14,14 @@ if TYPE_CHECKING:
     from cirq.circuits.circuit import Circuit as CirqCircuit
     from cirq.sim.sparse_simulator import Simulator
     from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
+    from cirq_ionq import Job as IonQJob
     from cirq_ionq import Service
 
 from mpqp import Language
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
 from mpqp.execution.devices import GOOGLEDevice
-from mpqp.execution.job import Job, JobType
+from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.result import BatchResult, Result, Sample, StateVector
 from mpqp.noise import NoiseModel
 
@@ -189,6 +190,7 @@ def run_cirq_observable(
     Returns:
         A result containing the expectation values of the observables.
     """
+    from cirq.ops.linear_combinations import PauliSum as CirqPauliSum
     from cirq.ops.pauli_string import PauliString as CirqPauliString
     from cirq.work.observable_measurement import (
         RepetitionsStoppingCriteria,
@@ -288,6 +290,9 @@ def run_cirq_observable(
                 obs.pre_transpiled[job.device] = cirq_obs
             else:
                 cirq_obs = obs.pre_transpiled[job.device]
+            if not isinstance(cirq_obs, (CirqPauliSum, CirqPauliString)):
+                raise TypeError("Expected a Cirq PauliSum or PauliString observable.")
+            cirq_obs = cast(Union[CirqPauliSum, CirqPauliString], cirq_obs)
             job.status = JobStatus.RUNNING
             from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
 
@@ -321,7 +326,7 @@ def run_cirq_observable(
                 results = measure_observables(
                     circuit,
                     observables=(
-                        [cirq_obs]  # pyright: ignore[reportArgumentType]
+                        [cirq_obs]
                         if isinstance(cirq_obs, CirqPauliString)
                         else cirq_obs
                     ),
@@ -358,6 +363,21 @@ def run_cirq_observable(
     )
 
 
+def _get_ionq_result(ionq_job: IonQJob, job: Job) -> CirqResult:
+    """Retrieve exactly one IonQ result, accepting scalar and list responses."""
+    results = ionq_job.results()
+    if isinstance(results, list):
+        if len(results) != 1:
+            job.status = JobStatus.ERROR
+            raise NotImplementedError(
+                "Can't retrieve remote result for a Google IonQ job with multiple results."
+            )
+        result = results[0]
+    else:
+        result = results
+    return result.to_cirq_result()
+
+
 def run_cirq_observable_remote(
     job: Job, circuit: "CirqCircuit", service: "Service"
 ) -> Result:
@@ -385,12 +405,21 @@ def run_cirq_observable_remote(
         pauli_monomial_eigenvalues,
     )
 
+    job.status = JobStatus.RUNNING
+    job_ids: list[str] = []
+
     for group in grouping:
         pre_measure = QCircuit(find_qubitwise_rotations(group)).to_other_language(
             Language.CIRQ
         )
+        ionq_job = service.create_job(
+            circuit=circuit + pre_measure, repetitions=job.measure.shots
+        )
+        job_ids.append(ionq_job.job_id())
+        job.id = job_ids[0] if len(job_ids) == 1 else list(job_ids)
+
         local_result = extract_result_SAMPLE(
-            service.run(circuit=circuit + pre_measure, repetitions=job.measure.shots),
+            _get_ionq_result(ionq_job, job),
             job,
         )
         assert isinstance(local_result, Result)
@@ -409,6 +438,8 @@ def run_cirq_observable_remote(
             assert isinstance(monoms.coef, (int, float))
             local += expectation_values[monoms.name] * monoms.coef
         result.update({f"observable_{i}": local})
+
+    job.status = JobStatus.DONE
     if len(result) == 1:
         return Result(job, result["observable_0"])
     return Result(job, result)
@@ -457,10 +488,16 @@ def run_google_remote(job: Job) -> Result:
             if TYPE_CHECKING:
                 assert isinstance(job.measure, BasisMeasure)
 
-            return extract_result_SAMPLE(
-                service.run(circuit=job_CirqCircuit, repetitions=job.measure.shots),
-                job,
+            job.status = JobStatus.RUNNING
+            ionq_job = service.create_job(
+                circuit=job_CirqCircuit, repetitions=job.measure.shots
             )
+            job.id = ionq_job.job_id()
+
+            cirq_result = _get_ionq_result(ionq_job, job)
+
+            job.status = JobStatus.DONE
+            return extract_result_SAMPLE(cirq_result, job)
         elif job.job_type == JobType.OBSERVABLE:
             return run_cirq_observable_remote(job, job_CirqCircuit, service)
         else:

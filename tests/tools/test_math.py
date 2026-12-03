@@ -3,7 +3,12 @@ import pytest
 from sympy import symbols
 
 from mpqp.tools.generics import Matrix
-from mpqp.tools.maths import is_hermitian, rand_hermitian_matrix, rand_unitary_matrix
+from mpqp.tools.maths import (
+    is_hermitian,
+    rand_hermitian_matrix,
+    rand_orthogonal_matrix,
+    rand_unitary_matrix,
+)
 
 x = symbols("x", real=True)
 
@@ -62,3 +67,12 @@ def test_rearrange_matrix_do_copy():
 
     assert rearranged_matrix is matrix
     assert matrix_eq(rearranged_matrix, rearranged_copy)
+
+
+@pytest.mark.parametrize('size, seed', [(1, 0), (3, 123), (16, 10)])
+def test_rand_orthogonal_matrix_is_orthogonal(size: int, seed: int):
+    matrix = rand_orthogonal_matrix(size, seed=seed)
+
+    assert matrix.shape == (size, size)
+    assert np.isrealobj(matrix)
+    np.testing.assert_allclose(matrix.T @ matrix, np.eye(size), rtol=0, atol=1e-12)

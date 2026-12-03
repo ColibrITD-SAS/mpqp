@@ -18,7 +18,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
     from braket.circuits import Observable as BraketObservable
     from braket.program_sets import CircuitBinding as BraketBinding
 
-    from mpqp.core.binding import BindingParameters
+    from mpqp.core.binding import BindingExecution, BindingParameters
     from mpqp.core.circuit import QCircuit
     from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
     from mpqp.core.instruction.measurement.measure import Measure
@@ -116,8 +116,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         └───┘
             T  : │  0  │  1  │
         """
-        from mpqp.core.circuit import QCircuit
-        from mpqp.execution.providers.aws import apply_noise_to_braket_circuit
         from mpqp.core.instruction import (
             Barrier,
             BasisMeasure,
@@ -131,16 +129,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.core.instruction.gates.custom_gate import CustomGate
         from mpqp.core.instruction.gates.gate import Gate
         from mpqp.core.instruction.gates.native_gates import CRk
-
-        from mpqp.core.instruction import (
-            Measure,
-            Breakpoint,
-            Barrier,
-            ControlledGate,
-            BasisMeasure,
-        )
         from mpqp.core.languages import Language
-        from mpqp.core.circuit import QCircuit
+        from mpqp.execution.providers.aws import apply_noise_to_braket_circuit
 
         instructions = circuit.with_measurement(deep_copy=False)
 
@@ -160,19 +150,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 *(inst.connections() for inst in instructions if isinstance(inst, Gate))
             )
             if len(used_qubits) != circuit.nb_qubits:
-                from copy import deepcopy
-
                 from mpqp.gates import Id
 
-                circuit = QCircuit(
-                    [
-                        Id(qubit)
-                        for qubit in range(circuit.nb_qubits)
-                        if qubit not in used_qubits
-                    ],
-                    nb_qubits=circuit.nb_qubits,
-                ) + deepcopy(circuit)
-                instructions = circuit.with_measurement(deep_copy=False)
+                for qubit in range(circuit.nb_qubits):
+                    if qubit not in used_qubits:
+                        braket_circuit.add(Id(qubit).to_other_language(Language.BRAKET))
 
         for instruction in instructions:
             targets = [target for target in instruction.targets]
@@ -184,7 +166,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         bracket_pre_measure = pre_measure.to_other_language(
                             Language.BRAKET
                         )
-                        braket_circuit.add(bracket_pre_measure, targets)
+                        braket_circuit.add(bracket_pre_measure)
                 if not skip_measurements:
                     if isinstance(instruction, BasisMeasure) and instruction.shots != 0:
                         braket_circuit.measure(targets)
@@ -222,10 +204,18 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 circuit.noises,
                 circuit.nb_qubits,
             )
+        if circuit.input_g_phase != 0:
+            from braket.circuits import Instruction
+            from braket.circuits.gates import GPhase
+
+            braket_circuit.add_instruction(Instruction(GPhase(circuit.input_g_phase)))
         return braket_circuit
 
     def _grouped_cb_to_programset(
-        binding: "CircuitBinding", device: "AWSDevice"
+        binding: "CircuitBinding",
+        device: "AWSDevice",
+        *,
+        resolved: "list[BindingExecution] | None" = None,
     ) -> "tuple[ProgramSet, list[list[tuple[QCircuit, Measure | None, BindingParameters | None, int, int, int | None]]]]":
         """Translate a binding while sharing one Braket program per circuit.
 
@@ -238,6 +228,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         Args:
             binding: Binding containing the circuits, values and measurements.
             device: AWS device targeted by the program set.
+            resolved: Executions already resolved for this run. When omitted,
+                the binding is resolved during translation.
 
         Returns:
             The grouped program set and one ordered context list per program
@@ -376,10 +368,13 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         translated_circuits: dict[int, braket_Circuit] = {}
 
         result_index = 0
-        for circuit, values, measure in binding.unroll():
+        for circuit, values, measure in (
+            binding.unroll() if resolved is None else resolved
+        ):
             circuit_id = id(circuit)
             translated_circuit = translated_circuits.get(circuit_id)
             if translated_circuit is None:
+                circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]
                 if device not in circuit.transpiled_circuit:
                     translated_circuit = (
                         circuit + QCircuit(binding.noises)
@@ -389,7 +384,9 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         apply_noise_to_braket_circuit,
                     )
 
-                    transpiled_circuit = circuit.transpiled_circuit[device]
+                    transpiled_circuit = circuit._transpilation_templates.get(  # pyright: ignore[reportPrivateUsage]
+                        device, circuit.transpiled_circuit[device]
+                    )
                     if TYPE_CHECKING:
                         assert isinstance(transpiled_circuit, braket_Circuit)
                     translated_circuit = apply_noise_to_braket_circuit(
@@ -649,10 +646,14 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                             entries.append(provider_circuit)
                             entry_contexts.append([context])
 
-        return ProgramSet(entries, binding.shots), entry_contexts
+        # Infer the argument list's element type from the SDK's signature.
+        return ProgramSet([*entries], binding.shots), entry_contexts
 
     def circuitbinding_to_programset(
-        binding: "CircuitBinding", device: "AWSDevice"
+        binding: "CircuitBinding",
+        device: "AWSDevice",
+        *,
+        resolved: "list[BindingExecution] | None" = None,
     ) -> "tuple[ProgramSet, list[Any]]":
         """Convert an MPQP circuit binding to an AWS Braket ``ProgramSet``.
 
@@ -660,6 +661,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             binding: Binding containing the circuits, values and measurements
                 to translate.
             device: AWS device targeted by the program set.
+            resolved: Executions already resolved for this run. When omitted,
+                the binding is resolved during translation.
 
         Returns:
             The translated program set together with ordered context tuples
@@ -676,4 +679,4 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 and binding.measurements[0].optimize_measurement
             ):
                 return _cb_to_programset_pauli_grouping(binding, device, True)"""
-        return _grouped_cb_to_programset(binding, device)
+        return _grouped_cb_to_programset(binding, device, resolved=resolved)

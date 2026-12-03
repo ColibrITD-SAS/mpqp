@@ -5,7 +5,7 @@ import warnings
 from copy import deepcopy
 from dataclasses import dataclass
 from numbers import Real
-from typing import TYPE_CHECKING, Any, Optional, Sequence, Union, cast
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from mpqp import QCircuit
 from mpqp.core.binding import CircuitBinding
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from qiskit_aer.noise import NoiseModel as Qiskit_NoiseModel
     from qiskit_ibm_runtime import RuntimeJobV2, Session
 
+    from mpqp.execution.devices import AvailableDevice
     from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
 
 
@@ -138,7 +139,11 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
         sampler_pubs: list[SamplerPubLike] = []
         sampler_contexts: list[list[Job]] = []
         prepared: dict[tuple[int, int], QuantumCircuit] = {}
-        for circuit, values, measure in job.circuit.unroll():
+        for (
+            circuit,
+            values,
+            measure,
+        ) in job._get_binding_executions():  # pyright: ignore[reportPrivateUsage]
             if not isinstance(measure, BasisMeasure):
                 raise TypeError("IBM sample bindings require a BasisMeasure.")
             executable = circuit.without_measurements()
@@ -167,7 +172,13 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
             context = Job(JobType.SAMPLE, executable, job.device, mode=job.mode)
             sampler_contexts.append([context])
         return _IBMSamplerBinding(sampler_pubs, sampler_contexts, job.circuit.shots)
-    translated = job.circuit.to_other_device(cast(IBMDevice, job.device))
+    from mpqp.translation.qiskit import circuitbinding_to_pubs
+
+    translated = circuitbinding_to_pubs(
+        job.circuit,
+        job.device,
+        resolved=job._get_binding_executions(),  # pyright: ignore[reportPrivateUsage]
+    )
     pubs = [pub for pub, _ in translated]
     contexts = [context for _, context in translated]
     return _IBMEstimatorBinding(
@@ -263,7 +274,7 @@ def run_ibm(
         return run_aer(job)
 
     if job.mode == ExecutionMode.SESSION:
-        return run_remote_ibm_session(job)
+        return run_remote_ibm_session(job, qiskit_params)
 
     return run_remote_ibm(job, qiskit_params)
 
@@ -306,6 +317,27 @@ def _prepare_estimator_pubs(
     return pubs_to_run
 
 
+def _observables_for_circuit(
+    measure: ExpectationMeasure,
+    device: AvailableDevice,
+    circuit: QuantumCircuit,
+) -> list[SparsePauliOp]:
+    """Translate logical observables, then apply the current circuit's layout."""
+    from qiskit.quantum_info import SparsePauliOp
+
+    observables: list[SparsePauliOp] = []
+    for observable in measure.observables:
+        translated = observable.pre_transpiled.get(device)
+        if translated is None:
+            translated = observable.to_other_language(Language.QISKIT)
+        if TYPE_CHECKING:
+            assert isinstance(translated, SparsePauliOp)
+        if circuit.layout is not None:
+            translated = translated.apply_layout(circuit.layout)
+        observables.append(translated)
+    return observables
+
+
 def compute_expectation_value(
     job: Job,
     simulator: Optional["AerSimulator"],
@@ -346,8 +378,6 @@ def compute_expectation_value(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-    from qiskit.quantum_info import SparsePauliOp
-
     from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
 
     pubs_to_run = []
@@ -384,17 +414,9 @@ def compute_expectation_value(
 
         nb_shots = job.measure.shots
 
-        job.measure.pre_transpile_observables(job.device)
-        qiskit_observables: list[SparsePauliOp] = []
-        for obs in job.measure.observables:
-            translated = obs.pre_transpiled[job.device]
-            if TYPE_CHECKING:
-                assert isinstance(translated, SparsePauliOp)
-
-            if ibm_circuit.layout is not None:
-                translated = translated.apply_layout(ibm_circuit.layout)
-
-            qiskit_observables.append(translated)
+        qiskit_observables = _observables_for_circuit(
+            job.measure, job.device, ibm_circuit
+        )
 
         pubs_to_run = [(ibm_circuit, qiskit_observables)]
         context_jobs_to_run = [[ExecutionContext(job=job, index=0)]]
@@ -422,6 +444,7 @@ def compute_expectation_value(
 
     job.status = JobStatus.RUNNING
     job_expectation = estimator.run(pubs_to_run)
+    job.id = job_expectation.job_id()
     estimator_result = job_expectation.result()
 
     if TYPE_CHECKING:
@@ -466,6 +489,7 @@ def _extract_estimator_pubs_result(
         offset = 0
         for context in contexts:
             context_job = context.job
+            context_job.id = job.id
             pub_result = estimator_result[i]
             if split_contexts:
                 if not isinstance(context_job.measure, ExpectationMeasure):
@@ -568,6 +592,11 @@ def check_job_compatibility(job: Job):
 
     if TYPE_CHECKING:
         assert isinstance(job.device, (IBMDevice, StaticIBMSimulatedDevice))
+
+    if job.device.is_remote() and job.circuit.is_noisy:
+        raise DeviceJobIncompatibleError(
+            f"Device {job.device} cannot simulate circuits containing NoiseModels."
+        )
 
     if job.job_type == JobType.STATE_VECTOR and not job.device.supports_state_vector():
         raise DeviceJobIncompatibleError(
@@ -831,6 +860,8 @@ def run_aer(job: Job) -> Result | BatchResult:
 
     if isinstance(job.circuit, CircuitBinding):
         binding = job.circuit
+        resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+        backend_sim = None
 
         if isinstance(job.device, StaticIBMSimulatedDevice):
             if binding.is_noisy:
@@ -842,7 +873,12 @@ def run_aer(job: Job) -> Result | BatchResult:
             backend_sim = AerSimulator(method=job.device.value)
 
         if job.job_type == JobType.OBSERVABLE:
-            pubs_with_context = binding.to_other_device(job.device)
+
+            from mpqp.translation.qiskit import circuitbinding_to_pubs
+
+            pubs_with_context = circuitbinding_to_pubs(
+                binding, job.device, resolved=resolved
+            )
             if (
                 not isinstance(job.device, StaticIBMSimulatedDevice)
                 and binding.transpiled_noise_model is not None
@@ -856,14 +892,14 @@ def run_aer(job: Job) -> Result | BatchResult:
             return compute_expectation_value(
                 job,
                 backend_sim,
-                pubs=pubs,  # pyright: ignore[reportArgumentType]
-                pubs_contexts=contexts,  # pyright: ignore[reportArgumentType]
+                pubs=pubs,
+                pubs_contexts=contexts,
                 shots=binding.shots,
             )
         elif job.job_type in (JobType.SAMPLE, JobType.STATE_VECTOR):
             from mpqp.tools.binding_utils import translate_binding_circuits
 
-            unrolled_items = binding.unroll()
+            unrolled_items = resolved
             bound_circuits: list[QuantumCircuit] = []
             context_jobs: list[Job] = []
             translated_circuits = translate_binding_circuits(
@@ -933,9 +969,12 @@ def run_aer(job: Job) -> Result | BatchResult:
             else:
                 shots = binding.shots if binding.shots is not None else 1024
                 job_sim = backend_sim.run(bound_circuits, shots=shots)
+
+            job.id = job_sim.job_id()
             result_sim = job_sim.result()
             extracted_items: list[Result] = []
             for i, context_job in enumerate(context_jobs):
+                context_job.id = job.id
                 extracted = extract_result(
                     result=result_sim,
                     job=context_job,
@@ -975,13 +1014,17 @@ def run_aer(job: Job) -> Result | BatchResult:
         qiskit_circuit = qiskit_circuit.copy()
         qiskit_circuit.save_statevector()  # pyright: ignore[reportAttributeAccessIssue]
         job.status = JobStatus.RUNNING
-        result_sim = backend_sim.run(qiskit_circuit, shots=0).result()
+        job_sim = backend_sim.run(qiskit_circuit, shots=0)
+        job.id = job_sim.job_id()
+        result_sim = job_sim.result()
         result = extract_result(result_sim, job, job.device)
     elif job.job_type == JobType.SAMPLE:
         if TYPE_CHECKING:
             assert job.measure is not None
         job.status = JobStatus.RUNNING
-        result_sim = backend_sim.run(qiskit_circuit, shots=job.measure.shots).result()
+        job_sim = backend_sim.run(qiskit_circuit, shots=job.measure.shots)
+        job.id = job_sim.job_id()
+        result_sim = job_sim.result()
         result = extract_result(result_sim, job, job.device)
     elif job.job_type == JobType.OBSERVABLE:
         result = compute_expectation_value(job, backend_sim, qiskit_circuit)
@@ -992,18 +1035,45 @@ def run_aer(job: Job) -> Result | BatchResult:
     return result
 
 
+def _prepare_remote_ibm_circuit(job: Job, backend: BackendV2) -> QuantumCircuit:
+    """Prepare against the submitting backend, preserving compatible bound caches.
+
+    A cached ISA circuit retains its layout and parameter values. It must be
+    compatible with the selected target, including when IBM_LEAST_BUSY selects
+    a different device from the one used to populate the cache.
+    """
+    from qiskit import QuantumCircuit
+    from qiskit.transpiler import Target
+    from qiskit_ibm_runtime.utils.validations import validate_isa_circuits
+
+    if not isinstance(job.circuit, QCircuit):
+        raise TypeError("IBM circuit preparation requires a QCircuit.")
+    circuit = job.circuit
+    prepared = circuit.transpiled_for_device(
+        job.device, backend_sim=backend, values=job.values
+    )
+    assert isinstance(prepared, QuantumCircuit)
+    target = getattr(backend, "target", None)
+    if not isinstance(target, Target):
+        raise TypeError("The selected IBM backend must provide a Qiskit Target.")
+    validate_isa_circuits([prepared], target)
+    return prepared
+
+
 def _submit_remote_ibm(
     job: Job,
+    backend: BackendV2,
     qiskit_params: Optional[QiskitParams] = None,
-    *,
-    runtime_target: Union[BackendV2, Session],
+    session: Optional[Session] = None,
     _binding: _IBMEstimatorBinding | _IBMSamplerBinding | None = None,
 ) -> tuple[str, "RuntimeJobV2"]:
     """Submits the job on the remote IBM device (quantum computer or simulator).
 
     Args:
         job: Job to be executed.
+        backend: Selected backend used for circuit preparation and direct submission.
         qiskit_params: IBM Quantum Cloud specific parameters, mainly for remote submissions.
+        session: Optional session used instead of direct backend submission.
 
     Returns:
         IBM's job id and the ``qiskit`` job itself.
@@ -1013,11 +1083,11 @@ def _submit_remote_ibm(
         :func:`~mpqp.execution.runner.run` instead.
     """
     from qiskit import QuantumCircuit
-    from qiskit.quantum_info import SparsePauliOp
     from qiskit_ibm_runtime import EstimatorV2 as Runtime_Estimator
     from qiskit_ibm_runtime import SamplerV2 as Runtime_Sampler
 
     check_job_compatibility(job)
+    runtime_target = session if session is not None else backend
 
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
@@ -1047,7 +1117,7 @@ def _submit_remote_ibm(
     if qiskit_params is None:
         qiskit_params = QiskitParams()
 
-    qiskit_circ = job.circuit.transpiled_for_device(job.device)
+    qiskit_circ = _prepare_remote_ibm_circuit(job, backend)
     runtime_options = qiskit_params.get_options()
 
     if TYPE_CHECKING:
@@ -1057,16 +1127,7 @@ def _submit_remote_ibm(
         if TYPE_CHECKING:
             assert isinstance(meas, ExpectationMeasure)
         estimator = Runtime_Estimator(mode=runtime_target, options=runtime_options)
-        qiskit_observables = [
-            (
-                obs.to_other_language(Language.QISKIT).apply_layout(qiskit_circ.layout)
-                if job.device not in obs.pre_transpiled
-                else obs.pre_transpiled[job.device]
-            )
-            for obs in meas.observables
-        ]
-        if TYPE_CHECKING:
-            assert all(isinstance(obs, SparsePauliOp) for obs in qiskit_observables)
+        qiskit_observables = _observables_for_circuit(meas, job.device, qiskit_circ)
 
         # We have to disable all the twirling options and set manually the number of circuits and shots per circuits
         twirling = getattr(estimator.options, "twirling", None)
@@ -1090,9 +1151,10 @@ def _submit_remote_ibm(
             f"{job.job_type} not handled by remote remote IBM devices."
         )
 
-    job.id = ibm_job.job_id()
+    job_id = ibm_job.job_id()
+    job.id = job_id
 
-    return job.id, ibm_job
+    return job_id, ibm_job
 
 
 def submit_remote_ibm(
@@ -1112,20 +1174,42 @@ def submit_remote_ibm(
     except Exception:
         pass
 
-    return _submit_remote_ibm(
-        job, qiskit_params, runtime_target=backend, _binding=_binding
-    )
+    return _submit_remote_ibm(job, backend, qiskit_params, _binding=_binding)
 
 
 def submit_remote_ibm_batch(
     jobs: list[Job], qiskit_params: Optional[QiskitParams] = None
 ) -> tuple[list[str], "RuntimeJobV2"]:
-    # TODO: docs
+    """Submit observable jobs together with their individual sampling budgets.
+
+    Args:
+        jobs: Observable jobs targeting the same IBM backend.
+        qiskit_params: IBM instance and Runtime primitive options.
+
+    Returns:
+        One identifier per input job and the shared submitted Runtime job.
+
+    Raises:
+        ValueError: If the job list is empty or a Q-CTRL function is supplied.
+        DeviceJobIncompatibleError: If a job is incompatible with its device.
+
+    Note:
+        Each computation carries a target precision derived from its positive
+        shot count. Shots are a per-configuration budget, as in IBM Runtime's
+        ``default_shots`` option. Twirling is disabled, consistently with
+        ordinary MPQP IBM execution.
+    """
     if len(jobs) == 0:
         raise ValueError(
             "Can't submit an IBM batch: job list is empty. "
             "Batch execution requires at leat one Job object"
         )
+
+    if qiskit_params is not None and qiskit_params.qctrl_function is not None:
+        raise ValueError("IBM batch execution does not support Q-CTRL functions.")
+
+    for job in jobs:
+        check_job_compatibility(job)
 
     reference_job = jobs[0]
     if TYPE_CHECKING:
@@ -1134,7 +1218,7 @@ def submit_remote_ibm_batch(
         qiskit_params = QiskitParams()
     backend = get_backend(reference_job.device, qiskit_params.instance)
 
-    from qiskit.quantum_info import SparsePauliOp
+    from qiskit.primitives.containers.estimator_pub import EstimatorPub
     from qiskit_ibm_runtime import EstimatorV2 as Runtime_Estimator
 
     from mpqp.execution.connection.ibm_connection import get_or_create_ibm_session
@@ -1148,43 +1232,30 @@ def submit_remote_ibm_batch(
         mode=execution_target, options=qiskit_params.get_options()
     )
 
-    per_job_circuits: list[QuantumCircuit] = []
-    per_job_observables: list[list[SparsePauliOp]] = []
+    twirling = getattr(estimator.options, "twirling", None)
+    if twirling is not None:
+        twirling.enable_gates = False
+        twirling.enable_measure = False
+        twirling.num_randomizations = 1
+        twirling.shots_per_randomization = "auto"
+
+    estimator_input: list[EstimatorPub] = []
 
     for job in jobs:
         meas = job.measure
-        check_job_compatibility(job)
-
-        circuit = job.circuit
-        if not isinstance(circuit, QCircuit):
-            raise TypeError("IBM batch jobs must contain QCircuit instances.")
-        if job.values is not None:
-            circuit.bind_parameters(job.device, job.values)
-
-        qc = circuit.transpiled_for_device(job.device)
+        qc = _prepare_remote_ibm_circuit(job, backend)
         if TYPE_CHECKING:
             assert isinstance(qc, QuantumCircuit)
 
-        per_job_circuits.append(qc)
-
         if TYPE_CHECKING:
             assert isinstance(meas, ExpectationMeasure)
-        meas.pre_transpile_observables(job.device)
+        obs_list = _observables_for_circuit(meas, job.device, qc)
+        precision = math.sqrt(1.0 / meas.shots)
+        # Runtime rounds 1 / precision**2 upward to determine the shot count.
+        if math.ceil(1.0 / precision**2) > meas.shots:
+            precision = math.nextafter(precision, math.inf)
+        estimator_input.append(EstimatorPub.coerce((qc, obs_list), precision=precision))
 
-        obs_list: list[SparsePauliOp] = []
-
-        for obs in meas.observables:
-            translated = obs.pre_transpiled[job.device]
-            if TYPE_CHECKING:
-                assert isinstance(translated, SparsePauliOp)
-            obs_list.append(translated.apply_layout(qc.layout))
-
-        if TYPE_CHECKING:
-            assert all(isinstance(obs, SparsePauliOp) for obs in obs_list)
-
-        per_job_observables.append(obs_list)
-
-    estimator_input = list(zip(per_job_circuits, per_job_observables))
     ibm_job = estimator.run(estimator_input)
 
     job_ids = [ibm_job.job_id()] * len(jobs)
@@ -1197,11 +1268,23 @@ def submit_remote_ibm_batch(
 def submit_remote_ibm_session(
     job: Job,
     session: "Session",
-    *,
+    backend: BackendV2,
+    qiskit_params: Optional[QiskitParams] = None,
     _binding: _IBMEstimatorBinding | _IBMSamplerBinding | None = None,
 ) -> tuple[str, "RuntimeJobV2"]:
-    # TODO: docs
-    return _submit_remote_ibm(job, runtime_target=session, _binding=_binding)
+    """Submit a job in an existing IBM Runtime session.
+
+    Args:
+        job: Job to submit.
+        session: Session in which the job is submitted.
+        backend: The backend selected when creating or reusing the session.
+        qiskit_params: IBM Runtime primitive options. The session determines
+            the backend and instance.
+
+    Returns:
+        The job identifier and the submitted Runtime job.
+    """
+    return _submit_remote_ibm(job, backend, qiskit_params, session, _binding)
 
 
 def run_remote_ibm(
@@ -1239,20 +1322,34 @@ def run_remote_ibm(
     return result
 
 
-def run_remote_ibm_session(job: Job) -> Result | BatchResult:
-    # TODO: docs
+def run_remote_ibm_session(
+    job: Job, qiskit_params: Optional[QiskitParams] = None
+) -> Result | BatchResult:
+    """Run a job in an IBM Runtime session and wait for its result.
+
+    Args:
+        job: Job to execute.
+        qiskit_params: IBM instance and Runtime primitive options.
+
+    Returns:
+        The completed job's result or batch of results.
+    """
     from mpqp.execution.connection.ibm_connection import get_or_create_ibm_session
 
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
-    backend = get_backend(job.device)
+    instance = qiskit_params.instance if qiskit_params is not None else None
+    backend = get_backend(job.device, instance)
     session = get_or_create_ibm_session(backend)
 
     binding = (
         _prepare_ibm_binding(job) if isinstance(job.circuit, CircuitBinding) else None
     )
-    _, remote_job = submit_remote_ibm_session(job, session, _binding=binding)
+    _, remote_job = submit_remote_ibm_session(
+        job, session, backend, qiskit_params, _binding=binding
+    )
     ibm_result = remote_job.result()
+    job.status = JobStatus.DONE
     if binding is not None:
         return _extract_ibm_binding_results(ibm_result, binding, job.device)
     result = extract_result(ibm_result, job, job.device)
@@ -1266,6 +1363,8 @@ def run_remote_ibm_batch(
 ) -> BatchResult:
     _, remote_job = submit_remote_ibm_batch(jobs, qiskit_params)
     ibm_batch_results = remote_job.result()
+    for job in jobs:
+        job.status = JobStatus.DONE
 
     mpqp_batch_results = []
     for job, res in zip(jobs, ibm_batch_results):
@@ -1734,6 +1833,8 @@ def get_result_from_ibm_job_id(job_id: str) -> Result:
     result = extract_result(result, None, ibm_device)
     if TYPE_CHECKING:
         assert isinstance(result, Result)
+    result.job.id = job_id
+    result.job.status = JobStatus.DONE
     return result
 
 
