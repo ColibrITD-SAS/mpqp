@@ -107,6 +107,7 @@ jobs:
           initexmf --set-config-value '[MPM]AutoInstall=1'
           pdflatex --version
           pdftoppm -v
+          python -c "from mpqp import QCircuit; from mpqp.gates import H; print(QCircuit([H(0)]).display('latex').size)"
       - name: Run tests
         shell: bash
         run: |
