@@ -83,7 +83,7 @@ def _assert_statevector(result: Result, expected: npt.ArrayLike) -> None:
     # Cirq simulates in complex64 before Result upcasts the amplitudes.
     # Account for that precision at zero amplitudes as well as nonzero ones.
     simulation_atol = (
-        max(atol, 8 * np.finfo(np.float32).eps)
+        max(atol, 8 * float(np.finfo(np.float32).eps))
         if result.job.device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
         else atol
     )
