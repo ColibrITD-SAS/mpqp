@@ -95,6 +95,10 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           winget --version
+          # TeX treats '~' in the default Windows short temp path as syntax.
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          "TEMP=$env:TEMP", "TMP=$env:TMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $miktexDir = Join-Path $env:RUNNER_TEMP 'miktex'
           $popplerDir = Join-Path $env:RUNNER_TEMP 'poppler'
           winget install --id MiKTeX.MiKTeX --exact --version 25.12 --source winget --scope user --location $miktexDir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
@@ -106,7 +110,6 @@ jobs:
           $miktexBin, $popplerBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           initexmf --set-config-value '[MPM]AutoInstall=1'
           miktex packages update-package-database
-          miktex packages update
           foreach ($package in @('standalone', 'qcircuit')) {
             $installed = miktex packages info --template '{isInstalled}' $package
             if ($installed.Trim() -notin @('true', '1')) { miktex packages install $package }
