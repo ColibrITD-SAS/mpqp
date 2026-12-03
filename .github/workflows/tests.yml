@@ -83,41 +83,48 @@ jobs:
           pip install --upgrade pip
           pip install ".[${{ matrix.provider }}]"
           pip install -r requirements-dev-tools.txt
-      - name: Install Linux document dependencies
+      - name: Install Linux Poppler
         if: ${{ runner.os == 'Linux' && (github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main') }}
         run: |
           sudo apt-get update
-          sudo apt install -y poppler-utils
-          sudo apt-get install -y texlive-latex-base texlive-pictures texlive-latex-extra
-      - name: Install Windows document dependencies
+          sudo apt-get install -y poppler-utils
+      - name: Set document temporary directory
+        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
+        shell: pwsh
+        run: |
+          # Keep TeX paths free of Windows short-name '~' characters.
+          "TMPDIR=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP", "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Set up TeX Live
+        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
+        uses: r-lib/actions/setup-tinytex@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2
+        env:
+          TINYTEX_VERSION: '2026.12'
+      - name: Install LaTeX packages
+        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          tlmgr update --self
+          tlmgr install (Get-Content .github/tex-packages.txt)
+      - name: Install Windows Poppler
         if: ${{ runner.os == 'Windows' && (github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main') }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          winget --version
-          # TeX treats '~' in the default Windows short temp path as syntax.
-          $env:TEMP = $env:RUNNER_TEMP
-          $env:TMP = $env:RUNNER_TEMP
-          "TEMP=$env:TEMP", "TMP=$env:TMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $miktexDir = Join-Path $env:RUNNER_TEMP 'miktex'
           $popplerDir = Join-Path $env:RUNNER_TEMP 'poppler'
-          winget install --id MiKTeX.MiKTeX --exact --version 25.12 --source winget --scope user --location $miktexDir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
           winget install --id oschwartz10612.Poppler --exact --version 26.09.0-0 --source winget --scope user --location $popplerDir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-          $miktexBin = Join-Path $miktexDir 'miktex\bin\x64'
-          $popplerBin = Get-ChildItem -LiteralPath $popplerDir -Filter pdftoppm.exe -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
+          $popplerBin = Get-ChildItem -LiteralPath $popplerDir -Filter pdftocairo.exe -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
           if (-not $popplerBin) { throw 'Poppler executable directory was not found.' }
-          $env:PATH = "$popplerBin;$miktexBin;$env:PATH"
-          $miktexBin, $popplerBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          initexmf --set-config-value '[MPM]AutoInstall=1'
-          miktex packages update-package-database
-          foreach ($package in @('standalone', 'qcircuit')) {
-            $installed = miktex packages info --template '{isInstalled}' $package
-            if ($installed.Trim() -notin @('true', '1')) { miktex packages install $package }
-          }
+          $popplerBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Check circuit rendering
+        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           pdflatex --version
-          pdftoppm -v
+          pdftocairo -v
           try {
-            python -c "from mpqp import QCircuit; from mpqp.gates import H; print(QCircuit([H(0)]).display('latex').size)"
+            python -c "from mpqp import QCircuit; from mpqp.gates import H, CNOT; from mpqp.measures import BasisMeasure; print(QCircuit([H(0), CNOT(0, 1), BasisMeasure()]).display('latex').size)"
           } catch {
             if (Test-Path -LiteralPath 'latex_error.log') { Get-Content -LiteralPath 'latex_error.log' }
             throw
