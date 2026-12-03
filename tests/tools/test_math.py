@@ -69,9 +69,9 @@ def test_rearrange_matrix_do_copy():
     assert matrix_eq(rearranged_matrix, rearranged_copy)
 
 
-@pytest.mark.parametrize('size, seed', [(1, 0), (3, 123), (16, 10)])
-def test_rand_orthogonal_matrix_is_orthogonal(size: int, seed: int):
-    matrix = rand_orthogonal_matrix(size, seed=seed)
+@pytest.mark.parametrize('size', [1, 3, 16])
+def test_rand_orthogonal_matrix_is_orthogonal(size: int):
+    matrix = rand_orthogonal_matrix(size)
 
     assert matrix.shape == (size, size)
     assert np.isrealobj(matrix)

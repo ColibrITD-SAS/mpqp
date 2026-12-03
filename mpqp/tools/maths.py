@@ -277,7 +277,10 @@ def exp(angle: Expr | complex) -> Expr | complex:
 def rand_orthogonal_matrix(
     size: int, seed: Optional[int] = None
 ) -> npt.NDArray[np.float64]:
-    """Generate a random orthogonal matrix optionally with a given seed.
+    """Generate a uniformly random orthogonal matrix, optionally with a given seed.
+
+    Samples the Haar distribution on the orthogonal group, including matrices
+    with determinant +1 or -1.
 
     Args:
         size: Size (number of columns) of the square matrix to generate.
@@ -288,21 +291,21 @@ def rand_orthogonal_matrix(
 
     Examples:
         >>> pprint(rand_orthogonal_matrix(3))
-        [[0.70957 , 0.13959, 0.69067],
-         [0.61432 , 0.35754, -0.7034],
-         [-0.34513, 0.92341, 0.16795]]
+        [[0.66233 , 0.12911 , -0.73801],
+         [0.20167 , -0.97941, 0.00964 ],
+         [-0.72156, -0.15522, -0.67472]]
 
         >>> pprint(rand_orthogonal_matrix(3, seed=123))
-        [[0.75286 , -0.65782, 0.02175],
-         [-0.22778, -0.22939, 0.94631],
-         [0.61751 , 0.71739 , 0.32254]]
+        [[-0.60525, -0.26052, 0.7522  ],
+         [0.28499 , 0.81138 , 0.51033 ],
+         [-0.74327, 0.52325 , -0.41684]]
 
     """
     from scipy.linalg import polar
 
     rng = np.random.default_rng(seed)
 
-    m = rng.random((size, size))
+    m = rng.standard_normal((size, size))
     # Forming m.T @ m squares its condition number; SVD avoids that loss of
     # orthogonality in the unitary factor of the polar decomposition.
     orthogonal, _ = polar(m)
