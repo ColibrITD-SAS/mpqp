@@ -45,19 +45,6 @@ if TYPE_CHECKING:
 
 _EXACT_OBSERVABLE_MARKER = "// mpqp:exact-observables\n"
 
-# Amazon Braket on-demand QPU prices (in USD)
-# Source: https://aws.amazon.com/braket/pricing/
-_BRAKET_QPU_TASK_PRICE = 0.30
-_BRAKET_QPU_SHOT_PRICES = {
-    AWSDevice.AQT_IBEX_Q1: 0.0235,
-    AWSDevice.IONQ_FORTE_1: 0.08,
-    AWSDevice.IONQ_FORTE_ENTERPRISE_1: 0.08,
-    AWSDevice.IQM_GARNET: 0.00145,
-    AWSDevice.IQM_EMERALD: 0.00160,
-    AWSDevice.RIGETTI_ANKAA_3: 0.0009,
-    AWSDevice.RIGETTI_CEPHEUS_1_108Q: 0.000425,
-}
-
 
 def _ordered_measurement_probabilities(
     probabilities: dict[str, float],
@@ -1322,6 +1309,39 @@ def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Re
     return parsed_result
 
 
+def _get_braket_qpu_prices(device: AWSDevice) -> tuple[float, float]:
+    """Return the current on-demand task and shot prices for a Braket QPU."""
+
+    from braket.tracking.pricing import price_search
+
+    device_name = device.value.split("/")[-1]
+    if device == AWSDevice.AQT_IBEX_Q1:
+        device_name = "IBEX-Q1"
+
+    filters = {
+        "Region Code": device.get_region(),
+        "DeviceName": device_name,
+    }
+    try:
+        task_prices = price_search(**filters, **{"Product Family": "Quantum Task"})
+        shot_prices = price_search(**filters, **{"Product Family": "Quantum Task-Shot"})
+    except Exception as error:
+        raise AWSBraketRemoteExecutionError(
+            "Unable to retrieve the current Amazon Braket prices."
+        ) from error
+
+    if len(task_prices) != 1 or len(shot_prices) != 1:
+        raise NotImplementedError(
+            f"Cost estimation not implemented yet for {device.name} device."
+        )
+
+    task_price, shot_price = task_prices[0], shot_prices[0]
+    if task_price["Currency"] != "USD" or shot_price["Currency"] != "USD":
+        raise ValueError("Amazon Braket prices are expected to be in USD.")
+
+    return float(task_price["PricePerUnit"]), float(shot_price["PricePerUnit"])
+
+
 def estimate_cost_single_job(
     job: Job, hybrid_iterations: int = 1, estimated_time_seconds: int = 3
 ) -> float:
@@ -1337,7 +1357,8 @@ def estimate_cost_single_job(
 
     Note:
         Braket Direct reservation costs are not estimated here, which
-        are priced by reservation length.
+        are priced by reservation length. QPU prices are retrieved from AWS
+        current public price list.
 
     Example:
         >>> circuit = QCircuit([H(0), CNOT(0, 1), CNOT(1, 2), BasisMeasure(shots=245)])
@@ -1376,16 +1397,9 @@ def estimate_cost_single_job(
                     "An AWS remote job on a quantum computer requires to have a measure."
                 )
 
-            try:
-                shot_price = _BRAKET_QPU_SHOT_PRICES[job.device]
-            except KeyError as error:
-                raise NotImplementedError(
-                    f"Cost estimation not implemented yet for {job.device.name} device."
-                ) from error
+            task_price, shot_price = _get_braket_qpu_prices(job.device)
 
-            return (
-                _BRAKET_QPU_TASK_PRICE + job.measure.shots * shot_price
-            ) * hybrid_iterations
+            return (task_price + job.measure.shots * shot_price) * hybrid_iterations
 
     else:
         return 0

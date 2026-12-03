@@ -839,11 +839,63 @@ def test_run_braket_hermitian_pre_measures_preserve_results():
 def test_estimate_cost_for_supported_qpus(
     device: AWSDevice,
     expected_cost: float,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    device_name = device.value.split("/")[-1]
+    if device == AWSDevice.AQT_IBEX_Q1:
+        device_name = "IBEX-Q1"
+    expected_filters = {
+        "Region Code": device.get_region(),
+        "DeviceName": device_name,
+    }
+    prices = {
+        ("IBEX-Q1", "Quantum Task-Shot"): "0.0235",
+        ("Forte-1", "Quantum Task-Shot"): "0.08",
+        ("Forte-Enterprise-1", "Quantum Task-Shot"): "0.08",
+        ("Garnet", "Quantum Task-Shot"): "0.00145",
+        ("Emerald", "Quantum Task-Shot"): "0.00160",
+        ("Ankaa-3", "Quantum Task-Shot"): "0.0009",
+        ("Cepheus-1-108Q", "Quantum Task-Shot"): "0.000425",
+    }
+    calls: list[dict[str, str]] = []
+
+    def price_search(**filters: str) -> list[dict[str, str]]:
+        calls.append(filters)
+        product_family = filters["Product Family"]
+        price = (
+            "0.30"
+            if product_family == "Quantum Task"
+            else prices[(filters["DeviceName"], product_family)]
+        )
+        return [{"Currency": "USD", "PricePerUnit": price}]
+
+    monkeypatch.setattr("braket.tracking.pricing.price_search", price_search)
     circuit = QCircuit([H(0), BasisMeasure(shots=100)])
     job = generate_job(circuit, device)
 
     assert estimate_cost_single_job(job) == pytest.approx(expected_cost)
+    assert calls == [
+        {**expected_filters, "Product Family": "Quantum Task"},
+        {**expected_filters, "Product Family": "Quantum Task-Shot"},
+    ]
+
+
+@pytest.mark.provider("braket")
+def test_estimate_cost_fails_when_price_list_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def price_search(**filters: str) -> list[dict[str, str]]:
+        raise OSError("price list unavailable")
+
+    monkeypatch.setattr("braket.tracking.pricing.price_search", price_search)
+    circuit = QCircuit([H(0), BasisMeasure(shots=100)])
+    job = generate_job(circuit, AWSDevice.IQM_GARNET)
+
+    with pytest.raises(
+        AWSBraketRemoteExecutionError,
+        match="Unable to retrieve the current Amazon Braket prices",
+    ):
+        estimate_cost_single_job(job)
 
 
 @pytest.mark.provider("braket")
