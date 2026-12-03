@@ -116,8 +116,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         └───┘
             T  : │  0  │  1  │
         """
-        from mpqp.core.circuit import QCircuit
-        from mpqp.execution.providers.aws import apply_noise_to_braket_circuit
         from mpqp.core.instruction import (
             Barrier,
             BasisMeasure,
@@ -131,16 +129,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.core.instruction.gates.custom_gate import CustomGate
         from mpqp.core.instruction.gates.gate import Gate
         from mpqp.core.instruction.gates.native_gates import CRk
-
-        from mpqp.core.instruction import (
-            Measure,
-            Breakpoint,
-            Barrier,
-            ControlledGate,
-            BasisMeasure,
-        )
         from mpqp.core.languages import Language
-        from mpqp.core.circuit import QCircuit
+        from mpqp.execution.providers.aws import apply_noise_to_braket_circuit
 
         instructions = circuit.with_measurement(deep_copy=False)
 
@@ -160,19 +150,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 *(inst.connections() for inst in instructions if isinstance(inst, Gate))
             )
             if len(used_qubits) != circuit.nb_qubits:
-                from copy import deepcopy
-
                 from mpqp.gates import Id
 
-                circuit = QCircuit(
-                    [
-                        Id(qubit)
-                        for qubit in range(circuit.nb_qubits)
-                        if qubit not in used_qubits
-                    ],
-                    nb_qubits=circuit.nb_qubits,
-                ) + deepcopy(circuit)
-                instructions = circuit.with_measurement(deep_copy=False)
+                for qubit in range(circuit.nb_qubits):
+                    if qubit not in used_qubits:
+                        braket_circuit.add(Id(qubit).to_other_language(Language.BRAKET))
 
         for instruction in instructions:
             targets = [target for target in instruction.targets]
@@ -184,7 +166,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         bracket_pre_measure = pre_measure.to_other_language(
                             Language.BRAKET
                         )
-                        braket_circuit.add(bracket_pre_measure, targets)
+                        braket_circuit.add(bracket_pre_measure)
                 if not skip_measurements:
                     if isinstance(instruction, BasisMeasure) and instruction.shots != 0:
                         braket_circuit.measure(targets)
@@ -222,6 +204,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 circuit.noises,
                 circuit.nb_qubits,
             )
+        if circuit.input_g_phase != 0:
+            from braket.circuits import Instruction
+            from braket.circuits.gates import GPhase
+
+            braket_circuit.add_instruction(Instruction(GPhase(circuit.input_g_phase)))
         return braket_circuit
 
     def _grouped_cb_to_programset(
@@ -659,7 +646,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                             entries.append(provider_circuit)
                             entry_contexts.append([context])
 
-        return ProgramSet(entries, binding.shots), entry_contexts
+        # Infer the argument list's element type from the SDK's signature.
+        return ProgramSet([*entries], binding.shots), entry_contexts
 
     def circuitbinding_to_programset(
         binding: "CircuitBinding",

@@ -93,3 +93,8 @@ Quantinuum (TKET)
 -----------------
 
 .. automodule:: mpqp.translation.tket
+
+MIMIQ
+-----
+
+.. automodule:: mpqp.translation.mimiq
