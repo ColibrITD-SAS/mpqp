@@ -28,6 +28,16 @@ from mpqp import (
 from mpqp.execution.devices import AvailableDevice
 
 
+@pytest.mark.parametrize("probability", [np.float64(1 / 3), np.float64(1e-12)])
+def test_sample_repr_preserves_probability(probability: np.float64) -> None:
+    sample = Sample(1, index=0, probability=probability)
+
+    restored_sample = eval(repr(sample), {"Sample": Sample})
+
+    assert restored_sample == sample
+    assert restored_sample.probability == float(probability)
+
+
 @pytest.mark.parametrize("expectation", [False, True])
 def test_single_binding_result_preserves_measurement(expectation: bool):
     measure = (

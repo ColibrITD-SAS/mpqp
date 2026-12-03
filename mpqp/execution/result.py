@@ -145,9 +145,12 @@ class StateVector:
             >>> state_vector = StateVector(
             ...     np.array([1, 0, 0, -1]) / np.sqrt(2), 2
             ... )
-            >>> state_vector.to_sample_list()  # doctest: +NORMALIZE_WHITESPACE
-            [Sample(2, index=0, count=None, probability=0.5),
-             Sample(2, index=3, count=None, probability=0.5)]
+            >>> samples = state_vector.to_sample_list()
+            >>> [
+            ...     (sample.index, bool(np.isclose(sample.probability, 0.5)))
+            ...     for sample in samples
+            ... ]
+            [(0, True), (3, True)]
 
         """
         return [
@@ -263,9 +266,7 @@ class Sample:
 
     def __repr__(self):
         probability = (
-            clean_number_repr(self.probability)
-            if self.probability is not None
-            else None
+            repr(float(self.probability)) if self.probability is not None else None
         )
         return (
             f"Sample({self.nb_qubits}, index={self.index}, count={self.count}, "
@@ -625,9 +626,12 @@ class Result:
                     observables = f"\n  Observables: {[o.pauli_string for o in self.job.measure.observables]}"
                 else:
                     observables = ""
-                return f"""{header}
+                return (
+                    f"""{header}
   Expectation value: {self.expectation_values}
-  Error/Variance: {self.error}""" + observables
+  Error/Variance: {self.error}"""
+                    + observables
+                )
             else:
                 if TYPE_CHECKING:
                     assert isinstance(self.expectation_values, dict)
