@@ -102,10 +102,10 @@ def run_quantinuum_pseudo_circuitbinding(
 
     check_job_compatibility(job)
     binding = job.circuit
-    executions = binding.unroll()
+    executions = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
     translated_circuits = translate_binding_circuits(binding, IBMDevice.AER_SIMULATOR)
     translated_measurements = translate_binding_measurements(
-        binding, job.device, translate_observables=True
+        binding, job.device, translate_observables=True, resolved=executions
     )
 
     backend = None if job.device.is_remote() else _get_tket_backend(job.device)
@@ -124,7 +124,7 @@ def run_quantinuum_pseudo_circuitbinding(
 
                 assert isinstance(translated_circuit, QuantumCircuit)
             if values:
-                qiskit_params = {str(key): values[key] for key in values.keys()}
+                qiskit_params = {str(key): value for key, value in values.items()}
                 translated_circuit = translated_circuit.assign_parameters(
                     {
                         str(key): qiskit_params[str(key)]
@@ -226,9 +226,25 @@ def check_job_compatibility(job: Job) -> None:
             f"to a {job.device} instead."
         )
 
-    if isinstance(job.circuit, QCircuit) and (
-        type(job.measure) not in job.job_type.value
-    ):
+    if isinstance(job.circuit, CircuitBinding):
+        for (
+            circuit,
+            values,
+            measurement,
+        ) in job._get_binding_executions():  # pyright: ignore[reportPrivateUsage]
+            check_job_compatibility(
+                Job(
+                    job.job_type,
+                    circuit,
+                    job.device,
+                    measurement,
+                    values,
+                    mode=job.mode,
+                )
+            )
+        return
+
+    if type(job.measure) not in job.job_type.value:
         expected_measures = ", ".join(
             measure_type.__name__ for measure_type in job.job_type.value
         )
@@ -253,12 +269,7 @@ def check_job_compatibility(job: Job) -> None:
     if job.job_type == JobType.OBSERVABLE:
         if TYPE_CHECKING:
             assert isinstance(job.measure, ExpectationMeasure)
-        nb_shots = (
-            job.measure.shots
-            if isinstance(job.circuit, QCircuit)
-            else job.circuit.shots
-        )
-        if nb_shots == 0:
+        if job.measure.shots == 0:
             if job.device.is_remote():
                 raise DeviceJobIncompatibleError(
                     "Quantinuum Nexus does not handle exact observable jobs. Submit a "

@@ -8,6 +8,7 @@ from numbers import Real
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from mpqp import QCircuit
+from mpqp.core._keys import ObjectKey, Snapshot
 from mpqp.core.binding import CircuitBinding
 from mpqp.core.instruction.gates import ControlledGate, Gate, Id
 from mpqp.core.instruction.gates.native_gates import NativeGate
@@ -138,7 +139,8 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
 
         sampler_pubs: list[SamplerPubLike] = []
         sampler_contexts: list[list[Job]] = []
-        prepared: dict[tuple[int, int], QuantumCircuit] = {}
+        prepared: dict[tuple[int, ObjectKey], QuantumCircuit] = {}
+        snapshot = Snapshot()
         for (
             circuit,
             values,
@@ -148,7 +150,7 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
                 raise TypeError("IBM sample bindings require a BasisMeasure.")
             executable = circuit.without_measurements()
             executable.add(deepcopy(measure))
-            key = (id(circuit), id(measure))
+            key = (id(circuit), snapshot(measure))
             if key not in prepared:
                 compiled = executable.transpiled_for_device(job.device)
                 assert isinstance(compiled, QuantumCircuit)

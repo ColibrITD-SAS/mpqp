@@ -22,7 +22,7 @@ from mpqp.core.binding import (
 )
 from mpqp.core.instruction import ExpectationMeasure, Measure
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
-from mpqp.execution.devices import AvailableDevice
+from mpqp.execution.devices import AvailableDevice, IBMDevice, QUANTINUUMDevice
 from mpqp.execution.job import ExecutionMode, JobType
 from mpqp.execution.providers.providers_params import ProviderParams
 from mpqp.execution.result import Result
@@ -73,10 +73,8 @@ class _ExecutionRequest:
 
 
 def _isolated_execution_circuit(circuit: QCircuit) -> QCircuit:
-    """Share compiled artifacts without exposing the cached VQA template."""
-    isolated = copy(circuit)
-    isolated.transpiled_circuit = dict(circuit.transpiled_circuit)
-    return isolated
+    """Copy circuit state and compiled artifacts without recompiling them."""
+    return deepcopy(circuit)
 
 
 @dataclass
@@ -217,8 +215,11 @@ class VQAModule:
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
+        preparation_device = (
+            IBMDevice.AER_SIMULATOR if isinstance(device, QUANTINUUMDevice) else device
+        )
         for item in self._prepared:
-            item.circuit.transpiled_for_device(device)
+            item.circuit.transpiled_for_device(preparation_device)
 
     def _parameters(self, values: OptimizerInput) -> npt.NDArray[np.float64]:
         """Validate and copy a finite real parameter vector."""
@@ -305,8 +306,8 @@ class VQAModule:
         """Evaluate several parameter vectors in one provider batch when possible.
 
         Executions are ordered first by parameter vector, then by the original
-        circuit/binding order. Mixed job types require one ZIP binding per type;
-        results are reassembled in their original order.
+        circuit/binding order. Different job types or shot counts require separate
+        ZIP bindings; results are reassembled in their original order.
         """
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
@@ -317,8 +318,8 @@ class VQAModule:
             raise ValueError("parameter_batch must contain at least one vector.")
 
         # CircuitBinding requires homogeneous job types. Build one ZIP binding
-        # for each type while retaining the global point-major result order.
-        grouped: dict[JobType, list[_ExecutionRequest]] = {}
+        # for each type and shot count, retaining the point-major result order.
+        grouped: dict[tuple[JobType, Optional[int]], list[_ExecutionRequest]] = {}
         width = len(self._prepared)
         for point_index, parameters in enumerate(parameter_vectors):
             for circuit_index, prepared in enumerate(self._prepared):
@@ -333,7 +334,9 @@ class VQAModule:
                     raise TypeError(
                         f"Unsupported VQA measurement: {type(measurement).__name__}."
                     )
-                grouped.setdefault(job_type, []).append(
+                grouped.setdefault(
+                    (job_type, None if measurement is None else measurement.shots), []
+                ).append(
                     _ExecutionRequest(
                         index=point_index * width + circuit_index,
                         circuit=_isolated_execution_circuit(prepared.circuit),

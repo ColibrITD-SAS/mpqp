@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from typing import Any, Sequence
 
 import numpy as np
@@ -7,13 +6,11 @@ import pytest
 from sympy import Expr, symbols
 
 from mpqp import (
-    AWSDevice,
     BasisMeasure,
     BindingMode,
     CircuitBinding,
     ExpectationMeasure,
     IBMDevice,
-    QUANTINUUMDevice,
     Observable,
     QCircuit,
     pX,
@@ -29,7 +26,7 @@ from mpqp.execution.vqa.optimizer import (
     OptimizerOptions,
 )
 from mpqp.execution.vqa.vqa import Optimizer, OptimizerData, VQAModule
-from mpqp.gates import Ry, Rz
+from mpqp.gates import Ry, Rz, X
 
 pytestmark = pytest.mark.provider("qiskit")
 theta, phi, scale = symbols("theta phi scale")
@@ -236,11 +233,9 @@ def test_circuit_binding_multiple_circuits_order_and_custom_cost() -> None:
     )
 
     def loss(params: npt.NDArray[np.float64], results: Sequence[Result]) -> float:
-        return float(
-            results[0].expectation_values
-            + 2 * results[1].expectation_values
-            + 0.1 * np.dot(params, params)
-        )
+        first, second = (result.expectation_values for result in results)
+        assert isinstance(first, float) and isinstance(second, float)
+        return float(first + 2 * second + 0.1 * np.dot(params, params))
 
     vqa = VQAModule(binding, DEVICE, cost_function=loss)
     results = vqa.evaluate([0.4])
@@ -397,3 +392,39 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     )
     assert callbacks
     assert options == before
+
+
+@pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache"])
+def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
+    vqa = VQAModule(QCircuit([X(0)]), DEVICE)
+    results = vqa.evaluate_batch([[], []])
+    exposed = results[0][0].input_circuit
+    other = results[1][0].input_circuit
+    assert exposed is not None and other is not None
+    if mutation == "append":
+        exposed.add(X(0))
+    elif mutation == "gate":
+        exposed.instructions[0].targets[0] = 1
+    else:
+        from qiskit import QuantumCircuit
+
+        compiled = exposed.transpiled_circuit[DEVICE]
+        assert isinstance(compiled, QuantumCircuit)
+        compiled.x(0)
+    assert len(other.instructions) == 1
+    assert other.instructions[0].targets == [0]
+    np.testing.assert_allclose(vqa.evaluate([])[0].probabilities, [0, 1])
+
+
+def test_mixed_shot_counts_preserve_point_and_circuit_order() -> None:
+    circuits = [
+        QCircuit([Ry(theta, 0), BasisMeasure([0], shots=shots)])
+        for shots in (10, 20, 10)
+    ]
+    vqa = VQAModule(circuits, DEVICE)
+    results = vqa.evaluate_batch([[0], [np.pi]])
+    assert [[r.shots for r in point] for point in results] == [[10, 20, 10]] * 2
+    assert [r.counts for r in results[0]] == [[10, 0], [20, 0], [10, 0]]
+    assert [r.counts for r in results[1]] == [[0, 10], [0, 20], [0, 10]]
+    assert [r.shots for r in vqa.evaluate([0], shots=30)] == [30, 30, 30]
+    assert [c.measurements[0].shots for c in circuits] == [10, 20, 10]

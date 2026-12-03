@@ -53,9 +53,12 @@ Sequential VQA module
 ---------------------
 
 ``VQAModule`` owns copies of the supplied circuits and prepares their parametric
-provider representation once. Each evaluation binds a fresh copy and runs one
-circuit at a time. Multiple circuits are evaluated sequentially; batched bindings,
-multiple PUBs and simultaneous jobs are outside this API's current scope.
+provider representation once. Evaluations use independent copies and group
+compatible circuits into ZIP bindings. Different job types or shot counts use
+separate bindings, preserving the original result order.
+
+A standalone local example of residuals, analytical derivatives and staged
+optimization is available as :download:`vqa_demo.py <../examples/scripts/vqa_demo.py>`.
 
 .. code-block:: python
 

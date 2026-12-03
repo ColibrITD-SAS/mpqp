@@ -286,3 +286,79 @@ def test_remote_quantinuum_jobs():
     assert sampled_result.job.id == job_id
     assert isinstance(sampled_result.expectation_values, float)
     assert np.isclose(sampled_result.expectation_values, 1, atol=0.3)
+
+
+@pytest.mark.parametrize("shots", [0, 100])
+@pytest.mark.parametrize("targets", [[1], [2, 0]])
+def test_binding_observables_use_resolved_targets(shots: int, targets: list[int]):
+    observable = Observable(pZ if len(targets) == 1 else pZ @ pZ)
+    measure = ExpectationMeasure(observable, targets=targets, shots=shots)
+    circuit = QCircuit([X(targets[0])], nb_qubits=3)
+    inner = CircuitBinding(circuit, measurements=measure)
+    binding = CircuitBinding([inner, inner])
+    device = (
+        QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR
+        if shots == 0
+        else QUANTINUUMDevice.TKET_AER_SIMULATOR
+    )
+    result = run(binding, device)
+    assert [r.expectation_values for r in result] == pytest.approx([-1, -1])
+    assert [r.shots for r in result] == [shots, shots]
+    assert measure.targets == targets
+    assert measure.observables[0].nb_qubits == len(targets)
+
+
+def test_binding_validates_all_observable_measurements():
+    from mpqp.execution.runner import generate_job
+
+    measures = [
+        ExpectationMeasure(Observable(pZ), shots=100),
+        ExpectationMeasure(
+            Observable(pX + pZ),
+            shots=100,
+            optimize_measurement=True,
+            commuting_type=CommutingTypes.FULL,
+        ),
+    ]
+    binding = CircuitBinding(QCircuit(1), measurements=measures)
+    job = generate_job(binding, QUANTINUUMDevice.TKET_AER_SIMULATOR)
+    with pytest.raises(DeviceJobIncompatibleError, match="qubit-wise"):
+        check_job_compatibility(job)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        QUANTINUUMDevice.TKET_AER_SIMULATOR,
+        QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
+        QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
+    ],
+)
+def test_vqa_reuses_symbolic_template_before_tket_conversion(
+    monkeypatch: pytest.MonkeyPatch, device: QUANTINUUMDevice
+):
+    from typing import Any
+
+    from mpqp import VQAModule
+
+    theta, phi = Symbol("\u03b8"), Symbol("\u03c6")
+    circuit = QCircuit(
+        [
+            Ry(2 * theta + phi, 0),
+            ExpectationMeasure(Observable(pZ)),
+        ]
+    )
+    translations = []
+    original = QCircuit.to_other_device
+
+    def translate(self: QCircuit, *args: Any, **kwargs: Any):
+        translations.append(args[0])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(QCircuit, "to_other_device", translate)
+    vqa = VQAModule(circuit, device, parameters=[theta, phi])
+    for first, second in [(0.1, 0.3), (0.5, -0.2), (0.1, 0.3)]:
+        assert vqa.cost([first, second]) == pytest.approx(np.cos(2 * first + second))
+    assert translations == [IBMDevice.AER_SIMULATOR]
+    assert circuit.transpiled_circuit == {}
+    assert circuit.variables() == {theta, phi}

@@ -23,7 +23,7 @@ Execution paths use :meth:`~mpqp.core.binding.CircuitBinding.unroll` to
 associate the translations with individual parameter sets and measurements.
 """
 
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, Sequence, TypeVar
 
 from mpqp.core._types import BindingParameters
 from mpqp.core.binding import (
@@ -142,7 +142,18 @@ def __translated_binding_measurements(
             )
     if cb.measurements is None:
         return result
-    for measurement in cb.measurements:
+    return _translate_measurements(
+        cb.measurements, device, result, translate_observables
+    )
+
+
+def _translate_measurements(
+    measurements: Sequence[Measure],
+    device: AvailableDevice,
+    result: dict[int, Any],
+    translate_observables: bool,
+) -> dict[int, Any]:
+    for measurement in measurements:
         if result.get(id(measurement)) is not None:
             from warnings import warn
 
@@ -166,19 +177,24 @@ def __translated_binding_measurements(
 
 
 def translate_binding_measurements(
-    cb: CircuitBinding, device: AvailableDevice, translate_observables: bool = False
+    cb: CircuitBinding,
+    device: AvailableDevice,
+    translate_observables: bool = False,
+    resolved: Optional[Sequence[BindingExecution]] = None,
 ) -> dict[int, Any]:
-    """Returns a dictionary containing the transpiled measurements of a
-    circuit binding with their memory address as keys.
-    This functions' goal is to only translate measurements once and prevent altering the original object.
-
-    This is of use for runs not supported natively by the equivalent of circuit bindings.
+    """Translate each distinct measurement, keyed by its identity.
 
     Args:
-        cb: CircuitBinding from which the measurements are to be translated.
-        device: The device with which the measurements are to translated.
-        translate_observables: if set at `True` will translate ``ExpectationMeasure`` as a list of translated observables.
+        cb: Binding supplying measurements when resolved is omitted.
+        device: Target device.
+        translate_observables: Translate observables instead of measurement circuits.
+        resolved: Executions used by the caller, including adjusted measurements.
     """
+    if resolved is not None:
+        measurements = {id(m): m for _, _, m in resolved if m is not None}
+        return _translate_measurements(
+            list(measurements.values()), device, {}, translate_observables
+        )
     return __translated_binding_measurements(cb, device, {}, translate_observables)
 
 
