@@ -102,12 +102,20 @@ jobs:
           $miktexBin = Join-Path $miktexDir 'miktex\bin\x64'
           $popplerBin = Get-ChildItem -LiteralPath $popplerDir -Filter pdftoppm.exe -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
           if (-not $popplerBin) { throw 'Poppler executable directory was not found.' }
-          $env:PATH = "$miktexBin;$popplerBin;$env:PATH"
+          $env:PATH = "$popplerBin;$miktexBin;$env:PATH"
           $miktexBin, $popplerBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           initexmf --set-config-value '[MPM]AutoInstall=1'
+          miktex packages update-package-database
+          miktex packages update
+          miktex packages install standalone qcircuit
           pdflatex --version
           pdftoppm -v
-          python -c "from mpqp import QCircuit; from mpqp.gates import H; print(QCircuit([H(0)]).display('latex').size)"
+          try {
+            python -c "from mpqp import QCircuit; from mpqp.gates import H; print(QCircuit([H(0)]).display('latex').size)"
+          } catch {
+            if (Test-Path -LiteralPath 'latex_error.log') { Get-Content -LiteralPath 'latex_error.log' }
+            throw
+          }
       - name: Run tests
         shell: bash
         run: |
