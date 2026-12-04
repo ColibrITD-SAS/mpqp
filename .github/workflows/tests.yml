@@ -43,14 +43,34 @@ on:
           - "mimiq"
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      RUN_LONG_TESTS: >-
+        ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
     strategy:
       fail-fast: false
-      matrix: 
+      matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.python_v) || '["3.11", "3.12", "3.13"]') }}
         provider: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', github.event.inputs.providers) || ((github.ref_name == 'main' || github.base_ref == 'main') && '["all", "qiskit", "cirq", "braket", "myqlm", "quantinuum", "azure", "mimiq"]' || '["all"]')) }}
-        # Exercise each extra on PRs; main already covers every supported Python.
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[{"python-version":"3.12","provider":"qiskit"},{"python-version":"3.12","provider":"cirq"},{"python-version":"3.12","provider":"braket"},{"python-version":"3.12","provider":"myqlm"},{"python-version":"3.12","provider":"quantinuum"},{"python-version":"3.12","provider":"azure"},{"python-version":"3.12","provider":"mimiq"}]') }}
+        # Exercise each extra on both OSes; main also covers every Python version.
+        include: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"qiskit"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"cirq"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"braket"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"myqlm"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"quantinuum"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"azure"},
+            {"os":"ubuntu-latest","python-version":"3.12","provider":"mimiq"},
+            {"os":"windows-latest","python-version":"3.12","provider":"qiskit"},
+            {"os":"windows-latest","python-version":"3.12","provider":"cirq"},
+            {"os":"windows-latest","python-version":"3.12","provider":"braket"},
+            {"os":"windows-latest","python-version":"3.12","provider":"myqlm"},
+            {"os":"windows-latest","python-version":"3.12","provider":"quantinuum"},
+            {"os":"windows-latest","python-version":"3.12","provider":"azure"},
+            {"os":"windows-latest","python-version":"3.12","provider":"mimiq"}
+          ]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -66,15 +86,36 @@ jobs:
           pip install --upgrade pip
           pip install ".[${{ matrix.provider }}]"
           pip install -r requirements-dev-tools.txt
-      - name: Install os specific dependencies
-        if: ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main'}}
+      - name: Install Linux Poppler
+        if: ${{ runner.os == 'Linux' && env.RUN_LONG_TESTS == 'true' }}
         run: |
           sudo apt-get update
-          sudo apt install -y poppler-utils
-          sudo apt-get install -y texlive-latex-base texlive-pictures texlive-latex-extra
-      - name: Run tests
+          sudo apt-get install -y poppler-utils
+      - name: Install Windows Poppler
+        if: ${{ runner.os == 'Windows' && env.RUN_LONG_TESTS == 'true' }}
+        shell: pwsh
         run: |
-          if [[ "${{ github.event.inputs.long }}" == "true" || "${{ github.ref_name }}" == "main" || "${{ github.base_ref }}" == "main" ]]; then
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install poppler --version=26.9.0 --yes --no-progress
+      - name: Set up TeX Live
+        if: ${{ env.RUN_LONG_TESTS == 'true' }}
+        uses: r-lib/actions/setup-tinytex@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2
+      - name: Configure LaTeX
+        if: ${{ env.RUN_LONG_TESTS == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Use a TeX-compatible temp path in this step and subsequent steps.
+          $env:TMPDIR = $env:RUNNER_TEMP
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          "TMPDIR=$env:TMPDIR", "TEMP=$env:TEMP", "TMP=$env:TMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          tlmgr update --self
+          tlmgr install (Get-Content .github/tex-packages.txt)
+      - name: Run tests
+        shell: bash
+        run: |
+          if [[ "$RUN_LONG_TESTS" == "true" ]]; then
             python -m pytest --long-local --providers ${{ matrix.provider }}
           else
             python -m pytest --providers ${{ matrix.provider }}
