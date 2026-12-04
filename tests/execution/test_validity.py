@@ -3,6 +3,7 @@ from copy import deepcopy
 import numpy as np
 import numpy.typing as npt
 import pytest
+from sympy import sin, symbols
 
 from mpqp import (
     ATOSDevice,
@@ -21,6 +22,7 @@ from mpqp import (
     Instruction,
     Language,
     Measure,
+    MIMIQDevice,
     Observable,
     PhaseDamping,
     QCircuit,
@@ -49,6 +51,60 @@ from mpqp.tools.maths import matrix_eq, rand_unitary_matrix
 pi = np.pi
 s = np.sqrt
 e = np.exp
+
+
+LOCAL_SIMULATORS = [
+    pytest.param(
+        IBMDevice.AER_SIMULATOR, id='qiskit', marks=pytest.mark.provider('qiskit')
+    ),
+    pytest.param(
+        GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, id='cirq', marks=pytest.mark.provider('cirq')
+    ),
+    pytest.param(
+        AWSDevice.BRAKET_LOCAL_SIMULATOR,
+        id='braket',
+        marks=pytest.mark.provider('braket'),
+    ),
+    pytest.param(
+        ATOSDevice.MYQLM_PYLINALG, id='myqlm', marks=pytest.mark.provider('myqlm')
+    ),
+    pytest.param(
+        QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
+        id='quantinuum',
+        marks=pytest.mark.provider('quantinuum'),
+    ),
+    pytest.param(
+        MIMIQDevice.LOCAL_STATEVECTOR, id='mimiq', marks=pytest.mark.provider('mimiq')
+    ),
+]
+
+
+def _assert_statevector(result: Result, expected: npt.ArrayLike) -> None:
+    # Cirq simulates in complex64 before Result upcasts the amplitudes.
+    # Account for that precision at zero amplitudes as well as nonzero ones.
+    simulation_atol = (
+        max(atol, 8 * float(np.finfo(np.float32).eps))
+        if result.job.device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+        else atol
+    )
+    np.testing.assert_allclose(
+        result.amplitudes,
+        np.asarray(expected, dtype=np.complex128),
+        rtol=rtol,
+        atol=simulation_atol,
+    )
+
+
+def _mark_known_provider_issue(
+    request: pytest.FixtureRequest, reason: str, error_type: type[Exception]
+) -> None:
+    # These gaps were reproduced on dev cf57c729 before the MIMIQ 2 changes.
+    # Follow-ups: Aer/QLM controlled-Ry conversion; IBM/Cirq/Quantinuum
+    # measurement bit projection; QLM/TKET prepared symbolic conversion.
+    # Strict XPASS makes a future provider fix require removing its marker.
+    request.applymarker(
+        pytest.mark.xfail(strict=True, reason=reason, raises=error_type)
+    )
 
 
 state_vector_devices_qiskit: list[AvailableDevice] = [
@@ -1277,20 +1333,10 @@ def test_validity_optim_ideal_multi_diag_obs_and_regular_run(
 @pytest.mark.parametrize(
     "device",
     [
-        pytest.param(IBMDevice.AER_SIMULATOR, marks=pytest.mark.provider("qiskit")),
-        pytest.param(
-            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
-        ),
-        pytest.param(
-            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
-        ),
-        pytest.param(ATOSDevice.MYQLM_PYLINALG, marks=pytest.mark.provider("myqlm")),
-        pytest.param(
-            QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
-            marks=pytest.mark.provider("quantinuum"),
-        ),
+        *LOCAL_SIMULATORS,
         pytest.param(
             QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
+            id='quantinuum-aer-statevector',
             marks=pytest.mark.provider("quantinuum"),
         ),
     ],
@@ -1309,3 +1355,313 @@ def test_global_phase_statevector(
         rtol=rtol,
         atol=atol,
     )
+
+
+@pytest.mark.parametrize(
+    'circuit, indices, amplitudes',
+    [
+        (QCircuit([X(0)], nb_qubits=3), [4], [1]),
+        (QCircuit([X(2)], nb_qubits=3), [1], [1]),
+        (QCircuit([X(2), CNOT(2, 0)], nb_qubits=3), [5], [1]),
+        (QCircuit([X(0), X(2), TOF([2, 0], 1)]), [7], [1]),
+        (
+            QCircuit([H(0), S(0)], nb_qubits=3),
+            [0, 4],
+            [1 / np.sqrt(2), 1j / np.sqrt(2)],
+        ),
+        (
+            QCircuit([Rxx(0.37, 2, 0)], nb_qubits=3),
+            [0, 5],
+            [np.cos(0.37 / 2), -1j * np.sin(0.37 / 2)],
+        ),
+        (
+            QCircuit(
+                [
+                    CustomGate(
+                        np.asarray(
+                            np.kron([[0, 1], [1, 0]], H(0).to_canonical_matrix()),
+                            dtype=np.complex128,
+                        ),
+                        [2, 0],
+                    )
+                ],
+                nb_qubits=3,
+            ),
+            [1, 5],
+            [1 / np.sqrt(2), 1 / np.sqrt(2)],
+        ),
+        (
+            QCircuit([X(0), X(2), CustomControlledGate([2, 0], Ry(np.pi, 1))]),
+            [7],
+            [1],
+        ),
+        (
+            QCircuit(
+                [
+                    X(1),
+                    H(0),
+                    CustomControlledGate(
+                        [1],
+                        CustomGate(
+                            np.asarray(
+                                np.kron(
+                                    X(0).to_canonical_matrix(),
+                                    S(0).to_canonical_matrix(),
+                                ),
+                                dtype=np.complex128,
+                            ),
+                            [2, 0],
+                        ),
+                    ),
+                ],
+                nb_qubits=3,
+            ),
+            [3, 7],
+            [1 / np.sqrt(2), 1j / np.sqrt(2)],
+        ),
+        (QCircuit(3), [0], [1]),
+    ],
+)
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_statevector_order_and_phase(
+    circuit: QCircuit,
+    indices: list[int],
+    amplitudes: list[complex],
+    device: AvailableDevice,
+    request: pytest.FixtureRequest,
+):
+    circuit = deepcopy(circuit)
+    circuit.input_g_phase = 0.23
+    original = deepcopy(circuit)
+    expected = np.zeros(2**circuit.nb_qubits, dtype=np.complex128)
+    expected[indices] = np.asarray(amplitudes) * np.exp(0.23j)
+    last_gate = circuit.instructions[-1] if circuit.instructions else None
+    if (
+        isinstance(last_gate, CustomControlledGate)
+        and len(last_gate.controls) == 2
+        and isinstance(last_gate.non_controlled_gate, Ry)
+    ):
+        if device == IBMDevice.AER_SIMULATOR:
+            from qiskit_aer.aererror import AerError
+
+            _mark_known_provider_issue(
+                request,
+                'Aer execution does not decompose the ccry instruction',
+                AerError,
+            )
+        elif device == ATOSDevice.MYQLM_PYLINALG:
+            from qat.interop.openqasm.qasm_parser import InvalidParameterNumber
+
+            _mark_known_provider_issue(
+                request,
+                'QLM parsing of controlled-Ry definitions supplies too few U3 parameters',
+                InvalidParameterNumber,
+            )
+
+    result = run(circuit, device)
+
+    _assert_statevector(result, expected)
+    assert circuit == original
+
+
+@pytest.mark.parametrize(
+    'targets, c_targets, expected',
+    [
+        ([2, 0], None, '01'),
+        ([2, 0], [3, 1], '01'),
+        ([0, 2], [3, 1], '10'),
+        ([2], [4], '0'),
+    ],
+)
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_partial_and_reordered_sampling(
+    targets: list[int],
+    c_targets: list[int] | None,
+    expected: str,
+    device: AvailableDevice,
+    request: pytest.FixtureRequest,
+):
+    circuit = QCircuit(
+        [X(0), BasisMeasure(targets, c_targets=c_targets, shots=32)], nb_qubits=3
+    )
+    original = deepcopy(circuit)
+    sparse_index_error = (
+        device == IBMDevice.AER_SIMULATOR and targets == [2, 0] and c_targets == [3, 1]
+    )
+    if sparse_index_error:
+        _mark_known_provider_issue(
+            request,
+            'IBM sample extraction indexes the full classical register as measurement-width counts',
+            IndexError,
+        )
+
+    result = run(circuit, device)
+
+    assert result.shots == 32
+    assert circuit == original
+    if device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR:
+        _mark_known_provider_issue(
+            request,
+            'Cirq sample bitstrings are padded to the circuit width rather than the measurement width',
+            AssertionError,
+        )
+    elif (
+        device == IBMDevice.AER_SIMULATOR
+        and c_targets is not None
+        and not sparse_index_error
+    ):
+        _mark_known_provider_issue(
+            request,
+            'IBM sample bitstrings retain unused classical bits',
+            AssertionError,
+        )
+    elif device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR and c_targets == [3, 1]:
+        _mark_known_provider_issue(
+            request,
+            'Quantinuum sampling ignores reordered classical targets',
+            AssertionError,
+        )
+    assert [(sample.bin_str, sample.count) for sample in result.samples] == [
+        (expected, 32)
+    ]
+
+
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_sampling_basis_change(device: AvailableDevice, request: pytest.FixtureRequest):
+    circuit = QCircuit(
+        [H(2), H(0), BasisMeasure([2, 0], shots=32, basis=HadamardBasis())], nb_qubits=3
+    )
+    original = deepcopy(circuit)
+
+    result = run(circuit, device)
+
+    assert circuit == original
+    assert result.shots == 32
+    if device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR:
+        _mark_known_provider_issue(
+            request,
+            'Cirq sample bitstrings are padded to the circuit width rather than the measurement width',
+            AssertionError,
+        )
+    assert [(sample.bin_str, sample.count) for sample in result.samples] == [('00', 32)]
+
+
+@pytest.mark.parametrize(
+    'circuit, indices, amplitudes',
+    [
+        (QCircuit([X(0), BasisMeasure([2], shots=0)], nb_qubits=3), [4], [1]),
+        (
+            QCircuit(
+                [H(2), H(0), BasisMeasure([2, 0], shots=0, basis=HadamardBasis())],
+                nb_qubits=3,
+            ),
+            [0, 2],
+            [1 / np.sqrt(2), 1 / np.sqrt(2)],
+        ),
+    ],
+    ids=['full-statevector', 'basis-change'],
+)
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_zero_shots_returns_full_statevector(
+    circuit: QCircuit,
+    indices: list[int],
+    amplitudes: list[complex],
+    device: AvailableDevice,
+):
+    circuit = deepcopy(circuit)
+    original = deepcopy(circuit)
+    expected = np.zeros(2**circuit.nb_qubits, dtype=np.complex128)
+    expected[indices] = amplitudes
+
+    result = run(circuit, device)
+
+    _assert_statevector(result, expected)
+    assert result.shots == 0
+    assert circuit == original
+
+
+@pytest.mark.parametrize(
+    'measure',
+    [None, BasisMeasure([1], [1], shots=0), BasisMeasure([1, 0], [2, 1], shots=16)],
+    ids=['statevector', 'zero-shots', 'sampling'],
+)
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_execution_with_unused_classical_bits(
+    measure: BasisMeasure | None,
+    device: AvailableDevice,
+    request: pytest.FixtureRequest,
+):
+    instructions: list[Instruction] = [X(0)]
+    if measure is not None:
+        instructions.append(deepcopy(measure))
+    circuit = QCircuit(instructions, nb_qubits=2, nb_cbits=6)
+    original = deepcopy(circuit)
+    if device == IBMDevice.AER_SIMULATOR and measure is not None and measure.shots:
+        _mark_known_provider_issue(
+            request,
+            'IBM sample extraction indexes the full classical register as measurement-width counts',
+            IndexError,
+        )
+
+    result = run(circuit, device)
+
+    assert circuit == original
+    if measure is not None and measure.shots:
+        assert result.shots == 16
+        if device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR:
+            _mark_known_provider_issue(
+                request,
+                'Quantinuum sampling ignores reordered classical targets',
+                AssertionError,
+            )
+        assert [(sample.bin_str, sample.count) for sample in result.samples] == [
+            ('01', 16)
+        ]
+    else:
+        _assert_statevector(result, [0, 0, 1, 0])
+
+
+@pytest.mark.parametrize('expression', ['sine', 'u-prx'])
+@pytest.mark.parametrize('prepared', [False, True], ids=['run-values', 'prepared'])
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_symbolic_execution_binding(
+    expression: str,
+    prepared: bool,
+    device: AvailableDevice,
+    request: pytest.FixtureRequest,
+):
+    theta, phi = symbols('theta phi')
+    values = {'theta': 0.2, 'phi': -0.1}
+    if expression == 'sine':
+        circuit = QCircuit([Ry(sin(theta) + theta, 2)], nb_qubits=3)
+        angle = np.sin(0.2) + 0.2
+        expected = np.zeros(8, dtype=np.complex128)
+        expected[0] = np.cos(angle / 2)
+        expected[1] = np.sin(angle / 2)
+    else:
+        circuit = QCircuit([X(0), U(theta, 0.3, phi, 0), PRX(theta + phi, -phi, 1)])
+        u_state = np.array([-np.exp(-0.1j) * np.sin(0.1), np.exp(0.2j) * np.cos(0.1)])
+        prx_state = np.array([np.cos(0.05), -1j * np.exp(0.1j) * np.sin(0.05)])
+        expected = np.kron(u_state, prx_state)
+    original = deepcopy(circuit)
+
+    if prepared:
+        if device == ATOSDevice.MYQLM_PYLINALG:
+            _mark_known_provider_issue(
+                request,
+                'QLM translation coerces symbolic gate parameters to float before prepared binding',
+                TypeError,
+            )
+        elif device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR:
+            _mark_known_provider_issue(
+                request,
+                'TKET conversion rejects Qiskit symbolic ParameterExpressions',
+                ValueError,
+            )
+        circuit.bind_parameters(device, values)
+        result = run(circuit, device)
+    else:
+        result = run(circuit, device, values=values)
+
+    _assert_statevector(result, expected)
+    assert circuit == original

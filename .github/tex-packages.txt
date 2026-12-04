@@ -1,0 +1,5 @@
+iftex
+latex-bin
+qcircuit
+standalone
+xypic

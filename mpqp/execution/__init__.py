@@ -6,6 +6,7 @@ from .devices import (
     AZUREDevice,
     GOOGLEDevice,
     IBMDevice,
+    MIMIQDevice,
     QUANTINUUMDevice,
 )
 from .job import ExecutionMode, Job, JobStatus, JobType
