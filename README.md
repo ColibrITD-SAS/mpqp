@@ -78,7 +78,7 @@ To get started with MPQP, you can create a quantum circuit with a few gates, and
 run it against the backend of your choice:
 
 ```python
-from mpqp import BasisMeasure, CNOT, IBMDevice, QCircuit, X, run
+from mpqp import CNOT, BasisMeasure, IBMDevice, QCircuit, X, run
 
 circuit = QCircuit([H(0), H(1), Rx(0,0), CNOT(1,2), Y(2)])
 print(circuit)
