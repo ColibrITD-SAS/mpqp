@@ -93,3 +93,21 @@ MIMIQ
 -----
 
 .. automodule:: mpqp.translation.mimiq
+
+Gate adapter interface
+^^^^^^^^^^^^^^^^^^^^^^
+
+Gate adapters provide a common interface for native gate conversion and
+capability checks. MIMIQ and Qiskit use this interface; the other translators
+retain their existing implementations.
+
+Each circuit translation owns its adapter, including any mutable symbolic
+parameter state. SDK-specific gate types remain visible in typed adapter
+results. Gate equivalences still come from the gate classes, while circuit
+translators handle target placement, measurements, and circuit phase.
+
+.. automodule:: mpqp.translation.adapters.base
+    :members:
+
+.. automodule:: mpqp.translation.adapters.registry
+    :members:
