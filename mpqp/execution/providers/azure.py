@@ -74,7 +74,7 @@ def run_azure_pseudo_circuitbinding(job: Job) -> BatchResult:
             assert isinstance(translated_circuit, QuantumCircuit)
 
         transpiled_measurement = (
-            transpiled_measurements[id(m)] if m is not None else None
+            transpiled_measurements[(id(m), c.nb_qubits)] if m is not None else None
         )
         qiskit_inputs = (
             {str(key): value for key, value in v.items()} if v is not None else None

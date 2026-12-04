@@ -59,7 +59,6 @@ from mpqp.execution.providers.providers_params import (
 )
 from mpqp.execution.providers.quantinuum import (
     run_quantinuum,
-    run_quantinuum_pseudo_circuitbinding,
     submit_job_nexus,
 )
 from mpqp.execution.result import BatchResult, Result
@@ -580,8 +579,14 @@ def _run_single(
         if provider_params is not None and not isinstance(
             provider_params, QuantinuumParams
         ):
-            raise TypeError("provider_params must be a QuantinuumParams instance.")
-        return run_quantinuum(job, provider_params)
+            raise TypeError(
+                "`provider_params` must be a `QuantinuumParams` instance, "
+                f"not `{type(provider_params).__name__}`."
+            )
+        result = run_quantinuum(job, provider_params)
+        if not isinstance(result, Result):
+            raise TypeError("A single circuit execution must return a Result.")
+        return result
     else:
         raise NotImplementedError(f"Device {device} not handled")
 
@@ -691,7 +696,7 @@ def _run_circuit_binding(
                 "`provider_params` must be a `QuantinuumParams` instance, "
                 f"not `{type(provider_params).__name__}`."
             )
-        result = run_quantinuum_pseudo_circuitbinding(job, provider_params)
+        result = run_quantinuum(job, provider_params)
     else:
         raise NotImplementedError(f"Device {device} not handled")
 
@@ -969,18 +974,41 @@ def run(
     return BatchResult(results)
 
 
+@overload
 def submit(
     circuit: QCircuit,
     device: AvailableDevice,
     values: Optional[BindingParameters] = None,
     provider_params: Optional[ProviderParams] = None,
     mode: ExecutionMode = ExecutionMode.JOB,
+) -> tuple[str | list[str], Job]: ...
+
+
+@overload
+def submit(
+    circuit: CircuitBinding,
+    device: QUANTINUUMDevice,
+    values: None = None,
+    provider_params: Optional[QuantinuumParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
+) -> tuple[str, Job]: ...
+
+
+def submit(
+    circuit: QCircuit | CircuitBinding,
+    device: AvailableDevice,
+    values: Optional[BindingParameters] = None,
+    provider_params: Optional[ProviderParams] = None,
+    mode: ExecutionMode = ExecutionMode.JOB,
 ) -> tuple[str | list[str], Job]:
     """Submit the job related to the circuit on the remote backend provided in
-    parameter. The submission returns a ``job_id`` that can be used to retrieve
-    the :class:`~mpqp.execution.result.Result` later using the
-    :func:`~mpqp.execution.remote_handler.get_remote_result`
-    function.
+    parameter. The submission returns the provider's ``job_id`` and the
+    associated MPQP :class:`~mpqp.execution.job.Job`.
+
+    For Quantinuum CircuitBinding and observable submissions, retrieve the
+    result with the returned MPQP job: ``get_remote_result(job)``. The job ID
+    alone does not contain enough information for MPQP to rebuild these results.
+    Quantinuum circuit-binding submissions reject caller-supplied noise models.
 
     If the circuit contains symbolic variables (see section :ref:`VQA` for more
     information), the ``values`` parameter is used perform the necessary
@@ -989,7 +1017,8 @@ def submit(
     Note that this function only supports single device submissions.
 
     Args:
-        circuit: QCircuit to be run.
+        circuit: Circuit or circuit binding to be run. Circuit-binding
+            submission is currently supported on Quantinuum Nexus.
         device: Remote device to which the circuit will be submitted.
         values: Values to substitute for symbolic variables. Defaults to ``{}``.
         provider_params: Provider's specific parameters for remote submissions
@@ -997,7 +1026,8 @@ def submit(
 
     Returns:
         The job id or ids provided by the remote device after
-        submission and the associated MPQP job.
+        submission and the associated MPQP job. Keep the returned job when
+        submitting a Quantinuum CircuitBinding or observable job.
 
     Raises:
         ValueError: If BATCH is requested. Use :func:`run` for batch execution.
@@ -1019,12 +1049,21 @@ def submit(
             "submit() does not support BATCH mode. "
             "Use run(..., mode=ExecutionMode.BATCH) instead."
         )
-    if values is None:
-        values = {}
     if not device.is_remote():
         raise RemoteExecutionError(
             "submit(...) function is only made for remote device."
         )
+
+    if isinstance(circuit, CircuitBinding):
+        if values is not None:
+            raise ValueError("values must be specified in CircuitBinding")
+        if not isinstance(device, QUANTINUUMDevice):
+            raise NotImplementedError(
+                "CircuitBinding submission is currently only supported on "
+                "Quantinuum Nexus."
+            )
+    elif values is None:
+        values = {}
 
     job = generate_job(circuit, device, values, mode)
     job.status = JobStatus.INIT

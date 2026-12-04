@@ -25,8 +25,6 @@ from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.execution.devices import (
     ATOSDevice,
     AvailableDevice,
-    IBMDevice,
-    QUANTINUUMDevice,
 )
 from mpqp.execution.job import ExecutionMode, JobType
 from mpqp.execution.providers.providers_params import ProviderParams
@@ -221,12 +219,9 @@ class VQAModule:
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
-        preparation_device = (
-            IBMDevice.AER_SIMULATOR if isinstance(device, QUANTINUUMDevice) else device
-        )
         if not isinstance(device, ATOSDevice):
             for item in self._prepared:
-                item.circuit.transpiled_for_device(preparation_device)
+                item.circuit.transpiled_for_device(device)
 
     def _parameters(self, values: OptimizerInput) -> npt.NDArray[np.float64]:
         """Validate and copy a finite real parameter vector."""
