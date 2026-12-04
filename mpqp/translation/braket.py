@@ -24,9 +24,12 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
     from mpqp.core.instruction.measurement.measure import Measure
 
     if TYPE_CHECKING:
+        from collections.abc import Sequence
+
         import numpy as np
         import numpy.typing as npt
         from braket.circuits import Circuit as BraketCircuit
+        from braket.program_sets import CircuitBinding as BraketBinding
         from braket.program_sets import ProgramSet
 
         from mpqp import Gate
@@ -60,10 +63,10 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         values: Optional[BindingParameters]
 
         """Index of the result in the original binding's unrolled executions."""
-        result_index: int
+        result_index: list[tuple[int, int]] = field(default_factory=list)
 
         """True if the entry is part of a grouped Pauli measurement, False otherwise."""
-        optimized: bool
+        optimized: bool = False
 
         """Index of the Pauli group in the measurement's grouping, if optimized."""
         group_index: Optional[int] = None
@@ -367,9 +370,241 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         translation_info = (flatten_translation, lengths)
         return translation_info
 
+    def optimize_programset_executions(
+        ps: list[BraketBinding | BraketCircuit], contexts: list[ProgramSetContext]
+    ) -> list[BraketBinding | BraketCircuit]:
+        from braket.program_sets import CircuitBinding as BraketBinding
+        from mpqp import BasisMeasure, ExpectationMeasure
+
+        programs: list[BraketBinding | BraketCircuit | None] = list(ps)
+        grouped_executables: dict[int, list[ProgramSetContext]] = {}
+        grouped_indexes: dict[int, int] = {}
+
+        for index_1 in range(len(contexts)):
+            if index_1 in grouped_indexes:
+                continue
+            context_1 = contexts[index_1]
+            for index_2 in range(index_1, len(contexts)):
+                if index_2 in grouped_indexes:
+                    continue
+                context_2 = contexts[index_2]
+                if id(context_1.circuit) != id(context_2.circuit):
+                    continue
+                value_context: ProgramSetContext | None = None
+                measurement_context: ProgramSetContext | None = None
+                values = id(context_1.values) == id(context_2.values)
+                measurement = id(context_1.measurement) == id(context_2.measurement)
+
+                if index_1 not in grouped_executables:
+                    if not (values ^ measurement):
+                        continue
+                    executable_group = [context_1, context_2]
+                else:
+                    executable_group = grouped_executables[grouped_indexes[index_1]]
+                    value_context = next(
+                        (
+                            context
+                            for context in executable_group
+                            if id(context_2.values) == id(context.values)
+                        ),
+                        None,
+                    )
+                    measurement_context = next(
+                        (
+                            context
+                            for context in executable_group
+                            if id(context_2.measurement) == id(context.measurement)
+                        ),
+                        None,
+                    )
+                    duplicate = any(
+                        id(context_2.values) == id(context.values)
+                        and id(context_2.measurement) == id(context.measurement)
+                        for context in executable_group
+                    )
+                    if duplicate or (
+                        value_context is None and measurement_context is None
+                    ):
+                        continue
+                    values = value_context is not None
+                    measurement = measurement_context is not None
+
+                if measurement:
+                    if (
+                        isinstance(context_1.measurement, ExpectationMeasure)
+                        and context_1.measurement.optimize_measurement
+                    ):
+                        continue
+                elif not (
+                    isinstance(context_1.measurement, ExpectationMeasure)
+                    and isinstance(context_2.measurement, ExpectationMeasure)
+                    and not context_1.measurement.optimize_measurement
+                    and not context_2.measurement.optimize_measurement
+                ):
+                    continue
+
+                if values and measurement:
+                    if TYPE_CHECKING:
+                        assert value_context is not None
+                        assert measurement_context is not None
+                    execution_index, _ = context_1.result_index[0]
+                    candidate_indexes = {i for i, _ in context_2.result_index}
+                    executable = programs[execution_index]
+                    if TYPE_CHECKING:
+                        assert isinstance(executable, BraketBinding)
+                        assert executable.observables is not None
+                    total_observables = len(executable.observables)
+                    value_index = value_context.result_index[0][1] // total_observables
+                    measurement_offset = (
+                        measurement_context.result_index[0][1] % total_observables
+                    )
+                    for result_index in range(len(context_2.result_index)):
+                        context_2.result_index[result_index] = (
+                            execution_index,
+                            value_index * total_observables
+                            + measurement_offset
+                            + result_index,
+                        )
+                    for candidate_index in candidate_indexes:
+                        programs[candidate_index] = None
+                    executable_group.append(context_2)
+                    grouped_indexes.update({index_2: grouped_indexes[index_1]})
+                    continue
+
+                if index_1 in grouped_executables:
+                    executable_group.append(context_2)
+                if (
+                    measurement
+                    and isinstance(context_1.measurement, ExpectationMeasure)
+                    and not context_1.measurement.optimize_measurement
+                ):
+                    for context_index, context in enumerate(executable_group):
+                        for result_index, (i, j) in enumerate(context.result_index):
+                            context.result_index[result_index] = (
+                                i,
+                                context_index * len(context.result_index)
+                                + result_index,
+                            )
+                elif measurement:
+                    # Same measurements with BasisMeasure and PauliGrouping
+                    # Meaning for each i we add one j.
+                    nbr_execution = len(executable_group)
+                    for result_index in range(len(context_2.result_index)):
+                        i2, j2 = context_2.result_index[result_index]
+                        j2 = (
+                            nbr_execution - 1
+                        )  # last element of the execution since it's the last set of parameters added.
+                        context_2.result_index[result_index] = (i2, j2)
+                else:
+
+                    execution_index, _ = context_1.result_index[0]
+                    executable = programs[execution_index]
+                    if TYPE_CHECKING:
+                        assert isinstance(context_1.measurement, ExpectationMeasure)
+                        assert isinstance(executable, BraketBinding)
+                        assert executable.observables is not None
+
+                    nbr_obs = len(executable.observables)
+                    for result_index, (i, j) in enumerate(context_1.result_index):
+                        i2, j2 = context_2.result_index[result_index]
+                        j2 += nbr_obs
+                        context_2.result_index[result_index] = (i2, j2)
+
+                for result_index, (i, j) in enumerate(context_1.result_index):
+                    i2, j2 = context_2.result_index[result_index]
+                    if measurement:
+                        if (
+                            isinstance(context_1.measurement, ExpectationMeasure)
+                            and not context_1.measurement.optimize_measurement
+                        ):
+                            if result_index == 0:
+                                executable = programs[i]
+                                candidate = programs[i2]
+                                if TYPE_CHECKING:
+                                    assert isinstance(executable, BraketBinding)
+                                    assert isinstance(candidate, BraketBinding)
+                                    assert executable.input_sets is not None
+                                    assert candidate.input_sets is not None
+                                programs[i] = BraketBinding(
+                                    executable.circuit,
+                                    executable.input_sets + candidate.input_sets,
+                                    executable.observables,
+                                )
+                                programs[i2] = None
+                        else:
+                            from braket.program_sets.parameter_sets import ParameterSets
+
+                            executable = programs[i]
+                            candidate = programs[i2]
+                            if TYPE_CHECKING:
+                                assert isinstance(executable, BraketBinding)
+                                assert isinstance(candidate, BraketBinding)
+                            input = executable.input_sets
+                            if input is None:
+                                input = ParameterSets()
+
+                            input2 = candidate.input_sets
+                            if input2 is None:
+                                input2 = ParameterSets()
+                            if isinstance(context_1.measurement, BasisMeasure):
+                                programs[i] = BraketBinding(
+                                    executable.circuit, input + input2
+                                )
+                            else:
+                                programs[i] = BraketBinding(
+                                    executable.circuit,
+                                    input + input2,
+                                    executable.observables,
+                                )
+                            programs[i2] = None
+                    if values:
+                        if TYPE_CHECKING:
+                            assert isinstance(context_1.measurement, ExpectationMeasure)
+                        if result_index == 0:
+                            executable = programs[i]
+                            candidate = programs[i2]
+                            if TYPE_CHECKING:
+                                assert isinstance(executable, BraketBinding)
+                                assert isinstance(candidate, BraketBinding)
+                                assert executable.observables is not None
+                                assert candidate.observables is not None
+                                assert isinstance(executable.observables, Sequence)
+                                assert isinstance(candidate.observables, Sequence)
+                            programs[i] = BraketBinding(
+                                executable.circuit,
+                                executable.input_sets,
+                                [
+                                    *executable.observables,
+                                    *candidate.observables,
+                                ],
+                            )
+                            programs[i2] = None
+                    # update i the index of the execution block in the ProgramSet
+                    context_2.result_index[result_index] = (i, j2)
+
+                if index_1 not in grouped_executables:
+                    grouped_executables[index_1] = executable_group
+                    grouped_indexes.update({index_1: index_1})
+                    grouped_indexes.update({index_2: index_1})
+                else:
+                    grouped_indexes.update({index_2: grouped_indexes[index_1]})
+
+        optimized_ps: list[BraketBinding | BraketCircuit] = []
+        optimized_indexes: dict[int, int] = {}
+        for index, program in enumerate(programs):
+            if program is not None:
+                optimized_indexes[index] = len(optimized_ps)
+                optimized_ps.append(program)
+
+        for context in contexts:
+            for result_index, (i, j) in enumerate(context.result_index):
+                context.result_index[result_index] = (optimized_indexes[i], j)
+        return optimized_ps
+
     def _cb_to_programset_pauli_grouping(
         binding: CircuitBinding,
         device: AWSDevice,
+        flatten: bool = True,
     ) -> tuple[ProgramSet, list[ProgramSetContext]]:
         """Translate an MPQP binding to Braket and group compatible Pauli terms.
 
@@ -388,6 +623,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         Args:
             binding: Binding containing circuits, parameter rows and measurements.
             device: AWS device targeted by the translation.
+            flatten: If True, no executions in the programSet are going to be grouped together. If False, executions with the same circuit are going to be grouped.
 
         Returns:
             A Braket program set and one ordered context list for each program-set
@@ -424,7 +660,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         # grouped_entries: "OrderedDict[tuple[Any, ...], dict[str, Any]]" = OrderedDict()
         entries: list[Any] = []
         entry_contexts: list[ProgramSetContext] = []
-        for result_index, (circuit, values, measurement) in enumerate(executions):
+        for circuit, values, measurement in executions:
             if measurement is None:
                 raise ValueError(
                     "Cannot have a STATEVECTOR job with braket's ProgramSets."
@@ -435,6 +671,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 if measurement.optimize_measurement:
                     grouping = measurement.get_pauli_grouping()
                     all_eigenvalues = []
+                    result_index = []
                     for group in grouping:
                         eigenvalues = {}
                         for monom in group:
@@ -453,6 +690,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                                 measurement, group, circuit.nb_qubits
                             )
                         )
+                        result_index.append((len(entries), 0))
                         entries.append(
                             BraketBinding(executable_circuit, input_sets=braket_values)
                             if braket_values
@@ -472,6 +710,9 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                     braket_obs, executable_spans = observable_translation_info(
                         measurement
                     )
+                    result_index = [
+                        ((len(entries), i)) for i in range(sum(executable_spans))
+                    ]
                     entries.append(
                         BraketBinding(
                             provider_circuit,
@@ -498,13 +739,22 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 else:
                     entries.append(executable_circuit)
                 entry_contexts.append(
-                    ProgramSetContext(circuit, measurement, values, 0, False)
+                    ProgramSetContext(
+                        circuit, measurement, values, [(len(entries) - 1, 0)], False
+                    )
                 )
-
-        return ProgramSet(entries, binding.shots), entry_contexts
+        if flatten:
+            return ProgramSet(entries, binding.shots), entry_contexts
+        return (
+            ProgramSet(
+                optimize_programset_executions(entries, entry_contexts),
+                binding.shots,
+            ),
+            entry_contexts,
+        )
 
     def circuitbinding_to_programset(
-        binding: "CircuitBinding", device: "AWSDevice"
+        binding: "CircuitBinding", device: "AWSDevice", flatten: bool = False
     ) -> "tuple[ProgramSet, list[ProgramSetContext]]":
         """Convert an MPQP circuit binding to an AWS Braket ``ProgramSet``.
 
@@ -512,9 +762,10 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             binding: Binding containing the circuits, values and measurements
                 to translate.
             device: AWS device targeted by the program set.
+            flatten: If True, no executions in the programSet are going to be grouped together. If False, executions with the same circuit are going to be grouped if able.
 
         Returns:
             The translated program set together with ordered contexts
             used by the AWS result adapter.
         """
-        return _cb_to_programset_pauli_grouping(binding, device)
+        return _cb_to_programset_pauli_grouping(binding, device, flatten)

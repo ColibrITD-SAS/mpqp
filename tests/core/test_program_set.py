@@ -139,7 +139,11 @@ o = [
 def test_translation_nbr_jobs(
     circuit: CircuitBinding, nbr_results: int, nbr_entries: int
 ):
-    ps, contexts = circuit.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    from mpqp.translation.braket import circuitbinding_to_programset
+
+    ps, contexts = circuitbinding_to_programset(
+        circuit, AWSDevice.BRAKET_LOCAL_SIMULATOR, flatten=True
+    )
     assert ps.total_executables == nbr_entries
     assert len(contexts) == nbr_results
     assert ps.total_executables == sum(
@@ -197,15 +201,17 @@ def test_preserves_repeated_parameterized_executions():
 
 @pytest.mark.provider("braket")
 def test_preserves_repeated_observable_executions():
-    measure = ExpectationMeasure(Observable(pZ), optimize_measurement=False, shots=100)
-    binding = CircuitBinding([c1, c1], measurements=measure)
+    measure = ExpectationMeasure(
+        [Observable(pZ), Observable(pZ + pX)], optimize_measurement=False, shots=100
+    )
+    binding = CircuitBinding([c1], measurements=measure)
 
     program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
 
     assert len(program_set) == 1
-    assert program_set.total_executables == 2
-    assert len(program_set[0].observables) == 2  # type: ignore
-    assert len(contexts) == 2
+    assert program_set.total_executables == 3
+    assert len(program_set[0].observables) == 3  # type: ignore
+    assert len(contexts) == 1
 
 
 @pytest.mark.provider("braket")
@@ -220,7 +226,6 @@ def test_groups_simple_observables_and_parameter_sets_for_one_circuit():
         measurements=measurements,
         mode=BindingMode.PRODUCT,
     )
-
     program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
 
     assert len(program_set) == 1
@@ -266,11 +271,10 @@ def test_multi_observable_measure_returns_one_result():
         ),
     )
 
-    program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    program_set, _ = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
     result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
 
     assert len(program_set) == 2
-    assert {context.result_index for context in contexts} == {0}
     assert len(result.results) == 1
     assert result.results[0].expectation_values == pytest.approx(
         {"Z": 1.0, "X-Z": -1.0}, abs=0.15
@@ -350,9 +354,6 @@ def test_pauli_grouping_diagonal_storage_does_not_grow_with_binding(
             ),
         )
         _, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-        assert len({context.result_index for context in contexts}) == (
-            circuit_count * parameter_count
-        )
 
         buffers: list[npt.NDArray[np.int8]] = []
         for context in contexts:

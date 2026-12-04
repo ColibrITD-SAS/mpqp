@@ -297,14 +297,7 @@ def run_circuit_binding(
         )
 
         assert isinstance(task_result, ProgramSetQuantumTaskResult)
-    if len(task_result.entries) != len(contexts):
-        raise ValueError(
-            "Braket returned a different number of program entries than requested."
-        )
-
     results = []
-    task_result_index = 0
-    sub_result_index = 0
     for context in contexts:
         if isinstance(context.measurement, ExpectationMeasure):
             if context.measurement.optimize_measurement:
@@ -329,11 +322,8 @@ def run_circuit_binding(
                 exp_values = {}
                 variance = {}
                 for i in range(nbr_execution):
-                    if sub_result_index >= len(task_result[task_result_index]):
-                        sub_result_index = 0
-                        task_result_index += 1
+                    task_result_index, sub_result_index = context.result_index[i]
                     result = task_result[task_result_index][sub_result_index]
-                    sub_result_index += 1
                     eigen = context.eigenvalues[i]
                     full_counts = reconstruct_full_counts(
                         result.probabilities,
@@ -353,15 +343,16 @@ def run_circuit_binding(
             else:
                 exp_values = {}
                 variances = {}
+                result_index = 0
                 for obs_index, span in enumerate(context.executable_spans):
                     local_result = 0
                     local_variance = 0
                     for i in range(span):
-                        if sub_result_index >= len(task_result[task_result_index]):
-                            sub_result_index = 0
-                            task_result_index += 1
+                        task_result_index, sub_result_index = context.result_index[
+                            result_index
+                        ]
                         result = task_result[task_result_index][sub_result_index]
-                        sub_result_index += 1
+                        result_index += 1
 
                         exp_value = result.expectation
                         if TYPE_CHECKING:
@@ -387,11 +378,8 @@ def run_circuit_binding(
                 )
                 results.append(Result(local_job, exp_values, variances, shots=nb_shots))
         else:
-            if sub_result_index >= len(task_result[task_result_index]):
-                sub_result_index = 0
-                task_result_index += 1
+            task_result_index, sub_result_index = context.result_index[0]
             result = task_result[task_result_index][sub_result_index]
-            sub_result_index += 1
             counts = result.counts
             sample_info = []
             if TYPE_CHECKING:
