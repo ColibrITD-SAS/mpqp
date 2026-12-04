@@ -193,9 +193,9 @@ class Job:
 
         if not isinstance(self.circuit, CircuitBinding):
             raise TypeError("Binding executions require a CircuitBinding job.")
-        if self._binding_executions is not None:
-            return self._binding_executions
-        return self.circuit.unroll()
+        if self._binding_executions is None:
+            self._binding_executions = self.circuit.unroll()
+        return self._binding_executions
 
     @property
     def measure(self) -> Optional[Measure]:
@@ -349,7 +349,7 @@ class Job:
         Uses :func:`~mpqp.local_storage.load.get_jobs_with_job`.
 
         Example:
-            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2, label="circuit 1"), IBMDevice.AER_SIMULATOR)
+            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2), IBMDevice.AER_SIMULATOR)
             >>> print(job.load_similar()) # doctest: +ELLIPSIS
             [Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)]
         """
