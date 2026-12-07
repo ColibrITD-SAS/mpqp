@@ -45,6 +45,7 @@ jobs:
   tests:
     runs-on: ${{ matrix.os }}
     env:
+      NEEDS_LATEX: ${{ matrix.provider == 'all' || matrix.provider == 'qiskit' }}
       RUN_LONG_TESTS: >-
         ${{ github.event.inputs.long == 'true' || github.ref_name == 'main' || github.base_ref == 'main' }}
     strategy:
@@ -87,21 +88,21 @@ jobs:
           pip install ".[${{ matrix.provider }}]"
           pip install -r requirements-dev-tools.txt
       - name: Install Linux Poppler
-        if: ${{ runner.os == 'Linux' && env.RUN_LONG_TESTS == 'true' }}
+        if: ${{ runner.os == 'Linux' && env.RUN_LONG_TESTS == 'true' && env.NEEDS_LATEX == 'true' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y poppler-utils
       - name: Install Windows Poppler
-        if: ${{ runner.os == 'Windows' && env.RUN_LONG_TESTS == 'true' }}
+        if: ${{ runner.os == 'Windows' && env.RUN_LONG_TESTS == 'true' && env.NEEDS_LATEX == 'true' }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           choco install poppler --version=26.9.0 --yes --no-progress
       - name: Set up TeX Live
-        if: ${{ env.RUN_LONG_TESTS == 'true' }}
+        if: ${{ env.RUN_LONG_TESTS == 'true' && env.NEEDS_LATEX == 'true' }}
         uses: r-lib/actions/setup-tinytex@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2
       - name: Configure LaTeX
-        if: ${{ env.RUN_LONG_TESTS == 'true' }}
+        if: ${{ env.RUN_LONG_TESTS == 'true' && env.NEEDS_LATEX == 'true' }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
