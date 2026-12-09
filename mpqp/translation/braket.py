@@ -635,10 +635,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             ValueError: If grouping is requested for a zero-shot binding or an
                 execution has no expectation measurement.
             TypeError: If a circuit parameter is not real.
-
-        Note:
-            This function only prepares provider input. The current AWS result
-            adapter does not yet reconstruct grouped probability contexts.
         """
         from braket.program_sets import ProgramSet
         from braket.program_sets import CircuitBinding as BraketBinding
