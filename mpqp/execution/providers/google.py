@@ -184,7 +184,9 @@ def run_cirq_observable(
         ]
         job.status = JobStatus.RUNNING
         from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
+        import math
 
+        nb_shot = job.measure.shots
         if isinstance(simulator, SimulatedLocalEngine):
             local_result = simulator.get_sampler(
                 job.device.value
@@ -195,9 +197,10 @@ def run_cirq_observable(
             )
             for i, res in enumerate(local_result[0]):
                 expectation_values.update({f"{monomials[i].name}": res})
-                variances.update({f"{monomials[i].name}": 0})
+                variance = math.sqrt((1.0 - res**2) / nb_shot) if nb_shot != 0 else 0.0
+                variances.update({f"{monomials[i].name}": variance})
 
-        elif job.measure.shots == 0:
+        elif nb_shot == 0:
             local_result = simulator.simulate_expectation_values(
                 circuit, observables=cirq_obs
             )
