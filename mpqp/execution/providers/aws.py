@@ -791,7 +791,9 @@ def run_local_exact_braket_binding(
             prepared[key] = (program, result_specs)
         program, result_specs = prepared[key]
         results.append(
-            _execute_exact_braket_observables(job, program, device, result_specs, inputs)
+            _execute_exact_braket_observables(
+                job, program, device, result_specs, inputs
+            )
         )
     return BatchResult(results)
 

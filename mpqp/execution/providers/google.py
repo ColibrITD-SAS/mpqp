@@ -495,7 +495,9 @@ def run_local_exact_cirq_binding(
         parameters: dict[TParamKey, float] = {
             name: value for name, value in bindings.items()
         }
-        circuit = resolve_parameters(native, parameters) if parameters else native.copy()
+        circuit = (
+            resolve_parameters(native, parameters) if parameters else native.copy()
+        )
         assert isinstance(job.circuit, QCircuit)
         job.circuit.transpiled_circuit[job.device] = circuit
         results.append(run_cirq_observable(job, circuit, simulator))
