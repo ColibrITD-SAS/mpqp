@@ -17,7 +17,10 @@ from mpqp.core.instruction.measurement import (
     Observable,
 )
 from mpqp.core.languages import Language
-from mpqp.execution.connection.aws_connection import get_braket_device
+from mpqp.execution.connection.aws_connection import (
+    get_boto3_session,
+    get_braket_device,
+)
 from mpqp.execution.devices import AWSDevice
 from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import BraketParams
@@ -1240,13 +1243,14 @@ def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Re
         ValueError: If an observable task requires its original MPQP job.
         NotImplementedError: If retrieving results for a circuit binding.
     """
-    from braket.aws import AwsQuantumTask
+    from braket.aws import AwsQuantumTask, AwsSession
     from braket.ir.openqasm import Program
     from braket.tasks import GateModelQuantumTaskResult
     from braket.tasks.program_set_quantum_task_result import ProgramSetQuantumTaskResult
 
-    task: QuantumTask = AwsQuantumTask(task_arn)
-    # catch an error if the id is not correct (wrong ID, wrong region, ...) ?
+    task_region = task_arn.split(":")[3]
+    aws_session = AwsSession(boto_session=get_boto3_session(region_name=task_region))
+    task: QuantumTask = AwsQuantumTask(task_arn, aws_session=aws_session)
 
     status = task.state()
 
@@ -1309,11 +1313,43 @@ def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Re
     return parsed_result
 
 
+def _get_braket_qpu_prices(device: AWSDevice) -> tuple[float, float]:
+    """Return the current on-demand task and shot prices for a Braket QPU."""
+
+    from braket.tracking.pricing import price_search
+
+    device_name = device.value.split("/")[-1]
+    if device == AWSDevice.AQT_IBEX_Q1:
+        device_name = "IBEX-Q1"
+
+    filters = {
+        "Region Code": device.get_region(),
+        "DeviceName": device_name,
+    }
+    try:
+        task_prices = price_search(**filters, **{"Product Family": "Quantum Task"})
+        shot_prices = price_search(**filters, **{"Product Family": "Quantum Task-Shot"})
+    except Exception as error:
+        raise AWSBraketRemoteExecutionError(
+            "Unable to retrieve the current Amazon Braket prices."
+        ) from error
+
+    if len(task_prices) != 1 or len(shot_prices) != 1:
+        raise NotImplementedError(
+            f"Cost estimation not implemented yet for {device.name} device."
+        )
+
+    task_price, shot_price = task_prices[0], shot_prices[0]
+    if task_price["Currency"] != "USD" or shot_price["Currency"] != "USD":
+        raise ValueError("Amazon Braket prices are expected to be in USD.")
+
+    return float(task_price["PricePerUnit"]), float(shot_price["PricePerUnit"])
+
+
 def estimate_cost_single_job(
     job: Job, hybrid_iterations: int = 1, estimated_time_seconds: int = 3
 ) -> float:
-    """
-    Estimates the cost of executing a :class:`~mpqp.execution.job.Job` on a remote AWS Braket device.
+    """Estimate the on-demand cost of executing a job on Amazon Braket.
 
     Args:
         job: :class:`~mpqp.execution.job.Job` for which we want to estimate the cost. The job's device must be an :class:`~mpqp.execution.devices.AWSDevice`.
@@ -1323,17 +1359,31 @@ def estimate_cost_single_job(
     Returns:
         The estimated price (in USD) for the execution of the job in parameter.
 
+    Note:
+        Braket Direct reservation costs are not estimated here, which
+        are priced by reservation length. QPU prices are retrieved from AWS
+        current public price list.
+
     Example:
         >>> circuit = QCircuit([H(0), CNOT(0, 1), CNOT(1, 2), BasisMeasure(shots=245)])
-        >>> job = generate_job(circuit, AWSDevice.IONQ_ARIA_1)
-        >>> estimate_cost_single_job(job, hybrid_iterations=150)
-        1147.5
+        >>> job = generate_job(circuit, AWSDevice.IONQ_FORTE_1)
+        >>> round(estimate_cost_single_job(job, hybrid_iterations=150), 2)  # doctest: +BRAKET
+        2985.0
 
     """
 
     if not isinstance(job.device, AWSDevice):
         raise ValueError(
             f"This function was expecting a job with an AWSDevice but got a {type(job.device).__name__}."
+        )
+    if job.device.is_retired():
+        raise DeviceJobIncompatibleError(
+            f"Cannot estimate the cost for retired device {job.device.name}."
+        )
+    if not job.device.is_gate_based():
+        raise DeviceJobIncompatibleError(
+            f"Cannot estimate the cost for {job.device.name} because it does not "
+            "support MPQP gate-based jobs."
         )
 
     if job.device.is_remote():
@@ -1351,28 +1401,9 @@ def estimate_cost_single_job(
                     "An AWS remote job on a quantum computer requires to have a measure."
                 )
 
-            if "ionq" in job.device.value:
-                task_cost = 0.3
-                shot_cost = 0.03
+            task_price, shot_price = _get_braket_qpu_prices(job.device)
 
-            elif "iqm" in job.device.value:
-                task_cost = 0.3
-                shot_cost = 0.00145
-
-            elif "rigetti" in job.device.value:
-                task_cost = 0.3
-                shot_cost = 0.0009
-
-            elif "quera" in job.device.value:
-                task_cost = 0.3
-                shot_cost = 0.01
-
-            else:
-                raise NotImplementedError(
-                    f"Cost estimation not implemented yet for {job.device.name} device."
-                )
-
-            return (task_cost + job.measure.shots * shot_cost) * hybrid_iterations
+            return (task_price + job.measure.shots * shot_price) * hybrid_iterations
 
     else:
         return 0
