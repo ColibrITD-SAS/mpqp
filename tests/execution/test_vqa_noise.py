@@ -22,8 +22,12 @@ theta = Symbol("theta")
 @pytest.fixture(
     params=[
         pytest.param(IBMDevice.AER_SIMULATOR, marks=pytest.mark.provider("qiskit")),
-        pytest.param(GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")),
-        pytest.param(AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")),
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
     ]
 )
 def device(request: pytest.FixtureRequest) -> AvailableDevice:
