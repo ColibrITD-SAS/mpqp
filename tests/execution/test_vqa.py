@@ -328,6 +328,24 @@ def test_costs_and_residuals_use_overridden_evaluations() -> None:
     assert vqa.cost_batch([[0.0], [np.pi]]) == (0.5, 0.5)
 
 
+@pytest.mark.parametrize("result_count", [1, 3])
+def test_cost_batch_rejects_wrong_result_count(result_count: int) -> None:
+    class WrongResultCountVQA(VQAModule):
+        def evaluate_batch(
+            self, *args: Any, **kwargs: Any
+        ) -> tuple[tuple[Result, ...], ...]:
+            results = super().evaluate_batch(*args, **kwargs)
+            return (results[0],) * result_count
+
+    vqa = WrongResultCountVQA(
+        circuit(),
+        DEVICE,
+        batch_cost_function=lambda *_: pytest.fail("Batch cost callback was called"),
+    )
+    with pytest.raises(RuntimeError, match=f"{result_count} result rows for 2"):
+        vqa.cost_batch([[0.0], [np.pi]])
+
+
 def test_population_cost_receives_vectors_and_results_in_public_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

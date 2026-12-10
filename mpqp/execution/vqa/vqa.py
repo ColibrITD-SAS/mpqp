@@ -487,6 +487,7 @@ class VQAModule:
         Raises:
             ValueError: If inputs are invalid or the batch cost function does
                 not return one finite real cost per vector.
+            RuntimeError: If batch evaluation returns the wrong number of results.
 
         Note:
             A batch cost function receives the full population once.
@@ -505,6 +506,11 @@ class VQAModule:
             batch_results = evaluate_batch(
                 batch_vectors, shots=shots, mode=mode, provider_params=provider_params
             )
+            if len(batch_results) != len(batch_vectors):
+                raise RuntimeError(
+                    f"evaluate_batch returned {len(batch_results)} result rows for "
+                    f"{len(batch_vectors)} parameter vectors."
+                )
             evaluated = zip(batch_vectors, batch_results)
         if self.batch_cost_function is not None:
             vectors, results = zip(*evaluated)
