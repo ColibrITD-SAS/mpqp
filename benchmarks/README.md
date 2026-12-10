@@ -103,6 +103,24 @@ The VQA execution cap applies locally. Remote submissions group executions by
 job type and shot count and are subject to provider-specific submission limits.
 See [IBM Quantum job limits](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits).
 
+## Local IBM Estimator construction
+
+Measure construction with a pre-created Aer backend. Use the median of the seven
+per-call timings printed in verbose mode. Both commands run locally.
+
+```bash
+python -m timeit -v -n 200 -r 7 -s "from qiskit_aer import AerSimulator; from qiskit_aer.primitives import EstimatorV2; backend = AerSimulator(shots=0)" "EstimatorV2(options={'backend_options': backend.options})"
+python -m timeit -v -n 200 -r 7 -s "from qiskit_aer import AerSimulator; from qiskit_ibm_runtime import EstimatorV2; backend = AerSimulator(shots=0)" "EstimatorV2(mode=backend, options={'default_shots': 64})"
+```
+
+On Windows with an Intel i7-1365U, Qiskit 2.3.1, Aer 0.17.2 and IBM Runtime
+0.45.1, median construction took 166 µs for Aer exact and 147 µs for Runtime
+with 64 shots. The Runtime submit-and-result latency was about 8 ms for one
+`Ry(0.3)` gate measured in Z. For MPQP's exact `run` on that circuit with one
+OpenMP thread, median latency was 4.82 ms with reuse and 5.13 ms when replacing
+`_get_exact_aer_estimator` with its `__wrapped__` function. The circuit was
+warmed up first and both configurations used nine repetitions of 80 calls.
+
 ## GitHub Actions workflow
 
 The `.github/workflows/benchmarks.yml` workflow can run:

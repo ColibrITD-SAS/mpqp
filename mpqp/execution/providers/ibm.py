@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from numbers import Real
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
     from qiskit.result import Result as QiskitResult
     from qiskit_aer import AerSimulator
     from qiskit_aer.noise import NoiseModel as Qiskit_NoiseModel
+    from qiskit_aer.primitives import EstimatorV2 as AerEstimator
     from qiskit_ibm_runtime import RuntimeJobV2, Session
 
     from mpqp.execution.devices import AvailableDevice
@@ -382,6 +385,15 @@ def _observables_for_circuit(
     return observables
 
 
+@lru_cache(maxsize=8)
+def _get_exact_aer_estimator(
+    backend_options: tuple[tuple[str, object], ...],
+) -> AerEstimator:
+    from qiskit_aer.primitives import EstimatorV2
+
+    return EstimatorV2(options={"backend_options": dict(backend_options)})
+
+
 def compute_expectation_value(
     job: Job,
     simulator: Optional["AerSimulator"],
@@ -477,14 +489,21 @@ def compute_expectation_value(
         estimator = Runtime_Estimator(mode=backend, options=options)
 
     else:
-        from qiskit_aer.primitives import EstimatorV2 as Estimator
-
         if simulator is None:
             raise ValueError("Simulator is required for noisy simulations.")
 
         simulator.set_options(shots=nb_shots)
-        options = {"backend_options": simulator.options}
-        estimator = Estimator(options=options)
+        backend_options = dict(cast(Mapping[str, object], simulator.options))
+        # Noise models and executors can change independently of the options.
+        if all(
+            type(value) in (str, int, float, bool, type(None))
+            for value in backend_options.values()
+        ):
+            estimator = _get_exact_aer_estimator(tuple(sorted(backend_options.items())))
+        else:
+            from qiskit_aer.primitives import EstimatorV2
+
+            estimator = EstimatorV2(options={"backend_options": backend_options})
 
     job.status = JobStatus.RUNNING
     job_expectation = estimator.run(pubs_to_run)
