@@ -292,7 +292,7 @@ def _domain_fields(value_type: type) -> Callable[[Any], tuple[str, ...]]:
     from mpqp.core.instruction.gates.native_gates import NativeGate
     from mpqp.core.instruction.gates.parametrized_gate import ParametrizedGate
     from mpqp.core.instruction.measurement import BasisMeasure
-    from mpqp.core.instruction.measurement.basis import Basis
+    from mpqp.core.instruction.measurement.basis import Basis, ComputationalBasis
     from mpqp.core.instruction.measurement.expectation_value import (
         ExpectationMeasure,
         Observable,
@@ -346,6 +346,12 @@ def _domain_fields(value_type: type) -> Callable[[Any], tuple[str, ...]]:
     if issubclass(value_type, Observable):
         # Capture the source representation, without touching lazy caches.
         return lambda value: ("nb_qubits", "label", value._key_source)
+    if value_type is ComputationalBasis:
+        return lambda value: (
+            ("nb_qubits", "symbols", "basis_vectors_labels")
+            if value._has_canonical_vectors()
+            else ("nb_qubits", "basis_vectors", "symbols", "basis_vectors_labels")
+        )
     if issubclass(value_type, Basis):
         return fixed("nb_qubits", "basis_vectors", "symbols", "basis_vectors_labels")
     if issubclass(value_type, PauliStringAtom):

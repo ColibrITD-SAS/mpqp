@@ -103,6 +103,26 @@ The VQA execution cap applies locally. Remote submissions group executions by
 job type and shot count and are subject to provider-specific submission limits.
 See [IBM Quantum job limits](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits).
 
+## Full-width computational basis sampling with Aer
+
+Run each size in a fresh process with `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
+and `MKL_NUM_THREADS` set to `1`.
+
+```bash
+python -m benchmarks.sampled_basis_aer --qubits 12
+python -m benchmarks.sampled_basis_aer --qubits 14
+```
+
+The circuit flips qubit 0 and measures all qubits for 128 shots. The benchmark
+checks the deterministic counts and retrieves the result by circuit from a
+`BatchResult`. Peak resident memory includes imports and the first Aer call.
+
+On Windows with Python 3.13 and Aer 0.17.2, the eager baseline at `a1226083` used
+1,117 MiB at 12 qubits. Its 14-qubit run was stopped after crossing the 1.5 GiB
+measurement limit. With lazy basis vectors, the 12- and 14-qubit runs peaked at
+322 and 323 MiB. At 14 qubits, construction and result lookup each took less
+than 1 ms, and the first sampling call took 2.28 s.
+
 ## CMA-ES restarts under an evaluation cap
 
 Run with `cma` and the Qiskit provider installed. The Ising objective uses

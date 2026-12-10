@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -16,9 +18,76 @@ from mpqp import (
     VariableSizeBasis,
     run,
 )
+from mpqp.core._keys import object_key
 from mpqp.execution import AvailableDevice
 from mpqp.gates import *
 from mpqp.tools.maths import matrix_eq
+
+
+def test_computational_basis_size_drives_equality_and_keys():
+    basis = ComputationalBasis()
+    basis.set_size(8)
+    fixed = ComputationalBasis(8)
+    assert deepcopy(basis) == fixed
+    key = object_key(basis)
+    assert basis == fixed
+    assert key == object_key(fixed)
+    assert "basis_vectors" not in vars(basis)
+    assert "basis_vectors" not in vars(fixed)
+
+    basis.set_size(0)
+    assert basis != fixed
+    assert object_key(basis) != key
+    np.testing.assert_array_equal(basis.basis_vectors, [[1]])
+
+
+def test_computational_basis_preserves_vector_edits_until_resize():
+    basis = ComputationalBasis(2)
+    original = ComputationalBasis(2)
+    key = object_key(basis)
+    vectors = basis.basis_vectors
+    np.testing.assert_array_equal(vectors, np.eye(4))
+    assert basis == original
+    assert object_key(basis) == key
+
+    vectors[0][0] = 1j
+    basis.set_size(2)
+    assert basis.basis_vectors is vectors
+    assert basis != original
+    assert object_key(basis) != key
+    np.testing.assert_array_equal(
+        basis.to_instruction().to_canonical_matrix(), np.diag([-1j, 1, 1, 1])
+    )
+    copied = deepcopy(basis)
+    copied.basis_vectors[0][0] = 1
+    assert object_key(copied) == key
+    assert basis.basis_vectors[0][0] == 1j
+
+    basis.basis_vectors = copied.basis_vectors
+    assert basis == original
+    assert object_key(basis) == key
+
+    basis.set_size(1)
+    np.testing.assert_array_equal(basis.basis_vectors, np.eye(2))
+    assert basis.basis_vectors is not copied.basis_vectors
+
+
+def test_computational_basis_and_custom_basis_keep_structural_semantics():
+    basis = ComputationalBasis(1)
+    custom = Basis([np.array([1, 0]), np.array([0, 1])])
+    assert basis == custom
+    assert custom == basis
+    assert "basis_vectors" not in vars(basis)
+    key = object_key(custom)
+    assert key != object_key(basis)
+
+    custom.basis_vectors[1][1] = -1
+    assert basis != custom
+    assert object_key(custom) != key
+    custom.basis_vectors[1][1] = 1
+    basis.symbols = ("+", "-")
+    assert basis != custom
+    assert object_key(basis) != object_key(ComputationalBasis(1))
 
 
 @pytest.mark.parametrize(

@@ -11,8 +11,9 @@ On the other hand, some common basis are available for you to use:
 from __future__ import annotations
 
 from abc import abstractmethod
-from functools import reduce
-from typing import TYPE_CHECKING, Optional
+from collections.abc import Sequence
+from functools import cached_property, reduce
+from typing import TYPE_CHECKING, Optional, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -289,6 +290,9 @@ class ComputationalBasis(VariableSizeBasis):
     """Basis representing the computational basis, also called Z-basis or
     canonical basis.
 
+    The dense vectors are created on first access to `basis_vectors`. Edits to
+    the list or its vectors persist until the basis is resized.
+
     Args:
         nb_qubits: number of qubits to measure, if not specified, the size will
             be dynamic and automatically span across the whole circuit, even
@@ -318,17 +322,65 @@ class ComputationalBasis(VariableSizeBasis):
 
     """
 
+    _vector_dtype: type[np.int_] | type[np.complex128] = np.int_
+
     def __init__(self, nb_qubits: Optional[int] = None):
-        super().__init__([np.array([1, 0]), np.array([0, 1])], nb_qubits=nb_qubits)
+        Basis.__init__(self, [], nb_qubits=1)
+        self.__dict__.pop("basis_vectors")
+        self._dynamic = nb_qubits is None
+        if nb_qubits is not None:
+            self.set_size(nb_qubits)
 
     def set_size(self, nb_qubits: int):
+        if nb_qubits < 0:
+            raise ValueError("The number of qubits must be non-negative.")
         if self.nb_qubits == nb_qubits:
             return
-        self.basis_vectors = [
-            np.array([0] * i + [1] + [0] * (2**nb_qubits - 1 - i), dtype=np.complex128)
-            for i in range(2**nb_qubits)
-        ]
+        self.__dict__.pop("basis_vectors", None)
         self.nb_qubits = nb_qubits
+        self._vector_dtype = np.complex128
+
+    @cached_property
+    def basis_vectors(self) -> list[npt.NDArray[np.complex128]]:
+        """Dense one-hot vectors in computational order."""
+        dimension = 1 << self.nb_qubits
+        vectors: list[npt.NDArray[np.complex128]] = []
+        for index in range(dimension):
+            vector = np.zeros(dimension, dtype=self._vector_dtype)
+            vector[index] = 1
+            vectors.append(cast(npt.NDArray[np.complex128], vector))
+        return vectors
+
+    def _has_canonical_vectors(self) -> bool:
+        vectors = self.__dict__.get("basis_vectors")
+        return vectors is None or self._are_canonical_vectors(vectors)
+
+    def _are_canonical_vectors(self, vectors: Sequence[object]) -> bool:
+        dimension = 1 << self.nb_qubits
+        return len(vectors) == dimension and all(
+            isinstance(vector, np.ndarray)
+            and vector.shape == (dimension,)
+            and vector[index] == 1
+            and np.count_nonzero(vector) == 1
+            for index, vector in enumerate(vectors)
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is ComputationalBasis and isinstance(other, Basis):
+            if (
+                self.nb_qubits != other.nb_qubits
+                or self.symbols != other.symbols
+                or self.basis_vectors_labels != other.basis_vectors_labels
+            ):
+                return False
+            if type(other) is ComputationalBasis:
+                if "basis_vectors" not in self.__dict__:
+                    return other._has_canonical_vectors()
+                if "basis_vectors" not in other.__dict__:
+                    return self._has_canonical_vectors()
+            elif "basis_vectors" not in self.__dict__:
+                return self._are_canonical_vectors(other.basis_vectors)
+        return super().__eq__(other)
 
     def to_computational(self) -> QCircuit:
         from mpqp.core.circuit import QCircuit
