@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from types import MappingProxyType
 from typing import Any, Sequence
 
 import numpy as np
@@ -186,17 +187,21 @@ def test_parameter_order_validation() -> None:
 
 def test_custom_optimizer_and_objective_override() -> None:
     def optimizer(
-        fun: OptimizableFunc, initial: OptimizerInput, options: OptimizerOptions
+        fun: OptimizableFunc, initial: OptimizerInput, options: dict[str, object]
     ) -> tuple[float, OptimizerInput]:
         options["changed"] = True
+        existing = options["existing"]
+        assert isinstance(existing, list)
+        existing.append(2)
         return fun([0.5]), [0.5]
 
-    config = OptimizerData(optimizer, [0.1], optimizer_options={})
+    options: OptimizerOptions = MappingProxyType({"existing": [1]})
+    config = OptimizerData(optimizer, [0.1], optimizer_options=options)
     vqa = VQAModule(circuit(), DEVICE)
     result = vqa.minimize(config, eval_func=lambda x: x[0] ** 2)
     assert result.loss == 0.25
     assert result.angles == {theta: 0.5}
-    assert config.optimizer_options == {}
+    assert options == {"existing": [1]}
 
 
 @pytest.mark.parametrize("initial_shots", [0, 32])

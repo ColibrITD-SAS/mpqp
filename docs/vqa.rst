@@ -140,8 +140,10 @@ quantum expectations, then the chain rule to the residuals and classical terms.
 status. ``loss_total`` records objective evaluations. Optimizer options and the
 user's circuits are not mutated. The older ``minimize(eval_func=...)`` argument
 still overrides the complete objective; it bypasses the built-in execution.
+``OptimizerOptions`` accepts string-keyed mappings with optimizer-specific values.
 Custom optimizer callables receive ``(objective, initial_parameters, options)``
-and return ``(loss, parameters)``; callback, bounds and Jacobian configuration
+with a mutable, independent ``dict[str, object]`` and return ``(loss, parameters)``.
+Callback, bounds and Jacobian configuration
 through ``OptimizerData`` is available for SciPy optimizers only.
 ``Optimizer.CMAES`` uses the optional ``cma`` package and returns its best
 evaluated candidate. It supports callbacks; set CMA-ES bounds and ``sigma0`` in

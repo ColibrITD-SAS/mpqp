@@ -40,7 +40,7 @@ from mpqp.execution.vqa.optimizer import (
 )
 
 OptimizerCallable = Callable[
-    [OptimizableFunc, OptimizerInput, OptimizerOptions], tuple[float, OptimizerInput]
+    [OptimizableFunc, OptimizerInput, dict[str, object]], tuple[float, OptimizerInput]
 ]
 OptimizerCallback = Callable[[OptimizerInput], None]
 OptimizerBounds = Bounds | Sequence[tuple[Optional[float], Optional[float]]]
@@ -650,7 +650,7 @@ class VQAModule:
                 self.result.loss = losses[-1]
             return losses
 
-        options = deepcopy(optimizer_data.optimizer_options or {})
+        options = deepcopy(dict(optimizer_data.optimizer_options or {}))
         if (
             optimizer_data.method != Optimizer.TRF
             and optimizer_data.maxiter is not None
@@ -700,7 +700,7 @@ class VQAModule:
                 bounds=least_squares_bounds,
                 method=Optimizer.TRF.value,
                 callback=optimizer_data.callback,
-                **options,
+                **cast(dict[str, Any], options),
             )
         elif optimizer_data.method == Optimizer.CMAES:
             if optimizer_data.jac is not None or optimizer_data.bounds is not None:
@@ -853,14 +853,14 @@ def minimize(
             )
         init_params = np.zeros(nb_params, dtype=float)
     initial = np.asarray(init_params, dtype=float)
-    options = deepcopy(optimizer_options or {})
     if isinstance(method, Optimizer):
         return run_optimizer(
             optimizable,
             method,
             initial,
-            options,
+            optimizer_options,
             callback=callback,
         )
+    options = deepcopy(dict(optimizer_options or {}))
     loss, parameters = method(optimizable, initial, options)
     return float(loss), np.asarray(parameters, dtype=float)

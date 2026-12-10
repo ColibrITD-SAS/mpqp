@@ -1,8 +1,17 @@
 """SciPy and CMA-ES minimization for variational algorithms."""
 
+from collections.abc import Mapping
 from copy import deepcopy
 from enum import Enum
-from typing import Any, Callable, Optional, Sequence, Union
+from typing import (
+    Callable,
+    Optional,
+    Sequence,
+    SupportsFloat,
+    SupportsIndex,
+    Union,
+    cast,
+)
 
 import numpy as np
 import numpy.typing as npt
@@ -11,7 +20,7 @@ from scipy.optimize import minimize as scipy_minimize
 
 OptimizerInput = Union[list[float], npt.NDArray[np.float64]]
 OptimizableFunc = Callable[[OptimizerInput], float]
-OptimizerOptions = dict[str, Any]
+OptimizerOptions = Mapping[str, object]
 
 
 class Optimizer(Enum):
@@ -64,15 +73,17 @@ def run_optimizer(
         This function does not modify the supplied optimizer options.
     """
 
-    optimizer_options = deepcopy(optimizer_options or {})
+    options = deepcopy(dict(optimizer_options or {}))
 
     x0 = np.asarray(init_params, dtype=float)
 
     if method == Optimizer.CMAES:
         import cma
 
-        sigma0 = float(optimizer_options.pop("sigma0", 0.5))
-        es = cma.CMAEvolutionStrategy([float(x) for x in x0], sigma0, optimizer_options)
+        sigma0 = float(
+            cast(SupportsFloat | SupportsIndex | str, options.pop("sigma0", 0.5))
+        )
+        es = cma.CMAEvolutionStrategy([float(x) for x in x0], sigma0, options)
 
         while not es.stop():
             solutions = es.ask()
@@ -104,7 +115,7 @@ def run_optimizer(
         eval_func,
         x0=x0,
         method=method.value,
-        options=optimizer_options,
+        options=options,
         callback=callback,
     )
     best_value = float(result.fun)
