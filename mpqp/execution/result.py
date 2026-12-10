@@ -23,6 +23,7 @@ import math
 import random
 from collections.abc import Iterator
 from copy import copy, deepcopy
+from functools import cached_property
 from numbers import Complex
 from operator import index
 from typing import TYPE_CHECKING, Any, Optional, Union, overload
@@ -66,7 +67,7 @@ class StateVector:
     Args:
         vector: List of amplitudes defining the state vector.
         nb_qubits: Number of qubits of the state.
-        probabilities: List of probabilities associated with the state vector.
+        probabilities: Optional probabilities to copy into the state vector.
 
     Example:
         >>> state_vector = StateVector(np.array([1, 1, 1, -1])/2, 2)
@@ -94,12 +95,17 @@ class StateVector:
             int(math.log(len(vector), 2)) if nb_qubits is None else nb_qubits
         )
         """See parameter description."""
-        self.probabilities: npt.NDArray[np.float64] = (
-            (abs(self.vector) ** 2).astype(np.float64)
-            if probabilities is None
-            else np.array(probabilities, dtype=np.float64)
-        )
-        """See parameter description."""
+        if probabilities is not None:
+            self.probabilities = np.array(probabilities, dtype=np.float64)
+
+    @cached_property
+    def probabilities(self) -> npt.NDArray[np.float64]:
+        """Return the stored, writable probabilities in computational basis order.
+
+        If omitted at construction, compute them from the current amplitudes on
+        first access. Later amplitude edits leave the stored probabilities unchanged.
+        """
+        return (abs(self.vector) ** 2).astype(np.float64)
 
     @property
     def amplitudes(self):
@@ -361,7 +367,6 @@ class Result:
         """See parameter description."""
         self._expectation_values = None
         self._state_vector = None
-        self._probabilities = None
         self._counts: dict[int, int] | list[int] | None = None
         self._samples = None
         self._sample_size: int | None = None
@@ -419,7 +424,6 @@ class Result:
                 if g_phase_handling and gphase != 0:
                     # Reverse the global phase introduced when using CustomGate, due to Qiskit decomposition in QASM2
                     self._state_vector.vector *= np.exp(1j * gphase)
-                self._probabilities = data.probabilities
         elif job.job_type == JobType.SAMPLE:
             if not isinstance(data, list):
                 raise TypeError(
@@ -579,9 +583,9 @@ class Result:
             for outcome, probability in self._sample_probabilities.items():
                 probabilities[outcome] = probability
             return probabilities
-        if TYPE_CHECKING:
-            assert self._probabilities is not None
-        return self._probabilities.astype(np.float64)
+        if self._state_vector is not None:
+            return self._state_vector.probabilities.astype(np.float64)
+        raise ResultAttributeError("Cannot get probabilities without result data")
 
     @property
     def counts(self) -> list[int]:

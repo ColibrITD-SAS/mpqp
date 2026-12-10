@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from numpy import pi
@@ -63,6 +65,53 @@ def test_sparse_counts_for_wide_sample_result():
 
     assert result.sparse_counts == {outcome: 16}
     assert result.samples[0].probability == 1
+
+
+def test_state_vector_result_defers_probabilities_until_access():
+    circuit = QCircuit(1)
+    circuit.input_g_phase = pi / 2
+    job = Job(JobType.STATE_VECTOR, circuit, IBMDevice.AER_SIMULATOR)
+
+    with patch("mpqp.execution.result.abs", wraps=abs, create=True) as absolute:
+        state = StateVector(np.array([0.6, -0.8j], dtype=np.complex128))
+        result = Result(job, state)
+        np.testing.assert_allclose(result.amplitudes, [0.6j, 0.8], atol=1e-15)
+        assert result.state_vector is state
+        absolute.assert_not_called()
+
+        probabilities = result.probabilities
+        np.testing.assert_allclose(probabilities, [0.36, 0.64], atol=1e-15)
+        assert probabilities.dtype == np.float64
+        probabilities[0] = 0
+        np.testing.assert_allclose(result.probabilities, [0.36, 0.64], atol=1e-15)
+        absolute.assert_called_once()
+
+
+def test_state_vector_probability_snapshot_follows_first_access():
+    state = StateVector(np.array([1, 0], dtype=np.complex128))
+    state.amplitudes[:] = [0, 1j]
+    probabilities = state.probabilities
+    np.testing.assert_array_equal(probabilities, [0, 1])
+
+    state.vector = np.array([1, 0], dtype=np.complex128)
+    assert state.probabilities is probabilities
+    np.testing.assert_array_equal(state.probabilities, [0, 1])
+
+
+def test_state_vector_preserves_supplied_probabilities():
+    supplied = np.array([0.25, 0.75])
+    state = StateVector(np.array([1, 0], dtype=np.complex128), probabilities=supplied)
+    job = Job(JobType.STATE_VECTOR, QCircuit(1), IBMDevice.AER_SIMULATOR)
+    result = Result(job, state)
+
+    supplied[:] = [0.5, 0.5]
+    state.vector[:] = [0, 1]
+    np.testing.assert_array_equal(result.probabilities, [0.25, 0.75])
+    state.probabilities[:] = [0.125, 0.875]
+    np.testing.assert_array_equal(result.probabilities, [0.125, 0.875])
+
+    state.probabilities = np.array([0.75, 0.25])
+    np.testing.assert_array_equal(result.probabilities, [0.75, 0.25])
 
 
 def test_sample_count_and_probability_mutation():
