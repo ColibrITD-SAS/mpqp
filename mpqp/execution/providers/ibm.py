@@ -13,6 +13,7 @@ from mpqp.core.binding import CircuitBinding
 from mpqp.core.instruction.gates import ControlledGate, Gate, Id
 from mpqp.core.instruction.gates.native_gates import NativeGate
 from mpqp.core.instruction.measurement import BasisMeasure
+from mpqp.core.instruction.measurement.basis import VariableSizeBasis
 from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
 from mpqp.core.languages import Language
 from mpqp.execution._execution_context import ExecutionContext
@@ -63,10 +64,10 @@ class _IBMEstimatorBinding:
 
 @dataclass(frozen=True)
 class _IBMSamplerBinding:
-    """Sampler PUBs and their ordered execution contexts."""
+    """Sampler PUBs with one measured template and row indices per PUB."""
 
     pubs: list["SamplerPubLike"]
-    contexts: list[list[ExecutionContext]]
+    contexts: list[tuple[Job, list[int]]]
     shots: int
 
 
@@ -122,7 +123,9 @@ def _normalize_estimator_pubs(
     return normalized
 
 
-def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
+def _prepare_ibm_binding(
+    job: Job, backend: BackendV2 | None = None
+) -> _IBMEstimatorBinding | _IBMSamplerBinding:
     """Prepare a binding for Estimator or Sampler, preserving execution order."""
     if not isinstance(job.circuit, CircuitBinding):
         raise TypeError("IBM binding preparation requires a CircuitBinding job.")
@@ -139,9 +142,10 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
         from qiskit.primitives.containers.bindings_array import BindingsArray
         from qiskit.primitives.containers.sampler_pub import SamplerPub
 
+        # Scope reuse to this submission and its selected backend.
         groups: dict[
-            tuple[int, ObjectKey],
-            tuple[QuantumCircuit, list[list[float]], list[ExecutionContext]],
+            tuple[int, ObjectKey, bool, bool, bool],
+            tuple[QuantumCircuit, list[list[float]], Job, list[int]],
         ] = {}
         snapshot = Snapshot()
         for index, (circuit, values, measure) in enumerate(
@@ -149,14 +153,25 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
         ):
             if not isinstance(measure, BasisMeasure):
                 raise TypeError("IBM sample bindings require a BasisMeasure.")
-            executable = circuit.without_measurements()
-            executable.add(deepcopy(measure))
-            key = (id(circuit), snapshot(measure))
+            key = (
+                id(circuit),
+                snapshot(measure),
+                measure._dynamic,  # pyright: ignore[reportPrivateUsage]
+                measure._user_set_c_targets,  # pyright: ignore[reportPrivateUsage]
+                isinstance(measure.basis, VariableSizeBasis)
+                and measure.basis._dynamic,  # pyright: ignore[reportPrivateUsage]
+            )
             if key not in groups:
-                compiled = executable.transpiled_for_device(job.device)
+                executable = circuit.without_measurements()
+                executable.add(deepcopy(measure))
+                compiled = executable.transpiled_for_device(
+                    job.device, backend_sim=backend
+                )
                 assert isinstance(compiled, QuantumCircuit)
-                groups[key] = (compiled, [], [])
-            compiled, rows, contexts = groups[key]
+                executable._invalidate_transpilation()  # pyright: ignore[reportPrivateUsage]
+                context = Job(JobType.SAMPLE, executable, job.device, mode=job.mode)
+                groups[key] = (compiled, [], context, [])
+            compiled, rows, _, indices = groups[key]
             parameters = {str(key): value for key, value in (values or {}).items()}
             missing = {p.name for p in compiled.parameters} - parameters.keys()
             if missing:
@@ -168,19 +183,18 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
                     raise ValueError("IBM sample parameters must be real numbers.")
                 row.append(float(value))
             rows.append(row)
-            context = Job(JobType.SAMPLE, executable, job.device, mode=job.mode)
-            contexts.append(ExecutionContext(context, index))
+            indices.append(index)
 
         sampler_pubs: list[SamplerPubLike] = []
-        sampler_contexts: list[list[ExecutionContext]] = []
-        for compiled, rows, contexts in groups.values():
+        sampler_contexts: list[tuple[Job, list[int]]] = []
+        for compiled, rows, context, indices in groups.values():
             parameters = tuple(compiled.parameters)
             bindings = BindingsArray(
                 {parameters: rows} if parameters else None, shape=(len(rows),)
             )
             pub = SamplerPub(compiled, bindings, shots=job.circuit.shots)
             sampler_pubs.append(cast("SamplerPubLike", pub))
-            sampler_contexts.append(contexts)
+            sampler_contexts.append((context, indices))
         return _IBMSamplerBinding(sampler_pubs, sampler_contexts, job.circuit.shots)
     from mpqp.translation.qiskit import circuitbinding_to_pubs
 
@@ -211,21 +225,30 @@ def _extract_ibm_binding_results(
     if isinstance(binding, _IBMSamplerBinding):
         if len(estimator_result) != len(binding.contexts):
             raise ValueError("IBM Sampler result count does not match the binding.")
-        for provider_result, contexts in zip(estimator_result, binding.contexts):
+        for provider_result, (context, indices) in zip(
+            estimator_result, binding.contexts
+        ):
             data = provider_result.data
-            if data.shape != (len(contexts),):
+            if data.shape != (len(indices),):
                 raise ValueError(
                     "IBM Sampler PUB result shape does not match the binding."
                 )
-            for row, context in enumerate(contexts):
+            for row, index in enumerate(indices):
                 sliced = SamplerPubResult(
                     DataBin(**{name: field[row] for name, field in data.items()}),
                     metadata=provider_result.metadata,
                 )
-                extracted = extract_result(sliced, context.job, device)
+                assert isinstance(context.circuit, QCircuit)
+                executable = context.circuit._clone_without(  # pyright: ignore[reportPrivateUsage]
+                    "transpiled_circuit"
+                )
+                row_job = Job(
+                    JobType.SAMPLE, executable, context.device, mode=context.mode
+                )
+                extracted = extract_result(sliced, row_job, device)
                 if not isinstance(extracted, Result):
                     raise TypeError("An IBM Sampler PUB row must return one Result.")
-                indexed_results.append((context.index, extracted))
+                indexed_results.append((index, extracted))
         return BatchResult(
             [result for _, result in sorted(indexed_results, key=lambda item: item[0])]
         )
@@ -1128,7 +1151,9 @@ def _submit_remote_ibm(
         assert isinstance(job.device, IBMDevice)
 
     if isinstance(job.circuit, CircuitBinding):
-        binding = _binding if _binding is not None else _prepare_ibm_binding(job)
+        binding = (
+            _binding if _binding is not None else _prepare_ibm_binding(job, backend)
+        )
         if isinstance(binding, _IBMSamplerBinding):
             sampler = Runtime_Sampler(mode=runtime_target)
             ibm_job = sampler.run(binding.pubs, shots=binding.shots)
@@ -1192,13 +1217,9 @@ def _submit_remote_ibm(
     return job_id, ibm_job
 
 
-def submit_remote_ibm(
-    job: Job,
-    qiskit_params: Optional[QiskitParams] = None,
-    *,
-    _binding: _IBMEstimatorBinding | _IBMSamplerBinding | None = None,
-) -> tuple[str, "RuntimeJobV2"]:
-    # TODO: docs
+def _resolve_remote_ibm_backend(
+    job: Job, qiskit_params: QiskitParams | None
+) -> BackendV2:
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
     instance = qiskit_params.instance if qiskit_params is not None else None
@@ -1209,6 +1230,17 @@ def submit_remote_ibm(
     except Exception:
         pass
 
+    return backend
+
+
+def submit_remote_ibm(
+    job: Job,
+    qiskit_params: Optional[QiskitParams] = None,
+    *,
+    _binding: _IBMEstimatorBinding | _IBMSamplerBinding | None = None,
+) -> tuple[str, "RuntimeJobV2"]:
+    # TODO: docs
+    backend = _resolve_remote_ibm_backend(job, qiskit_params)
     return _submit_remote_ibm(job, backend, qiskit_params, _binding=_binding)
 
 
@@ -1340,10 +1372,19 @@ def run_remote_ibm(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-    binding = (
-        _prepare_ibm_binding(job) if isinstance(job.circuit, CircuitBinding) else None
-    )
-    _, remote_job = submit_remote_ibm(job, qiskit_params, _binding=binding)
+    if isinstance(job.circuit, CircuitBinding) and job.job_type == JobType.SAMPLE:
+        backend = _resolve_remote_ibm_backend(job, qiskit_params)
+        binding = _prepare_ibm_binding(job, backend)
+        _, remote_job = _submit_remote_ibm(
+            job, backend, qiskit_params, _binding=binding
+        )
+    else:
+        binding = (
+            _prepare_ibm_binding(job)
+            if isinstance(job.circuit, CircuitBinding)
+            else None
+        )
+        _, remote_job = submit_remote_ibm(job, qiskit_params, _binding=binding)
     ibm_result = remote_job.result()
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
@@ -1374,11 +1415,17 @@ def run_remote_ibm_session(
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
     instance = qiskit_params.instance if qiskit_params is not None else None
-    backend = get_backend(job.device, instance)
+    backend = (
+        _resolve_remote_ibm_backend(job, qiskit_params)
+        if isinstance(job.circuit, CircuitBinding) and job.job_type == JobType.SAMPLE
+        else get_backend(job.device, instance)
+    )
     session = get_or_create_ibm_session(backend)
 
     binding = (
-        _prepare_ibm_binding(job) if isinstance(job.circuit, CircuitBinding) else None
+        _prepare_ibm_binding(job, backend)
+        if isinstance(job.circuit, CircuitBinding)
+        else None
     )
     _, remote_job = submit_remote_ibm_session(
         job, session, backend, qiskit_params, _binding=binding

@@ -177,9 +177,13 @@ def test_remote_sample_binding(
     submitted = []
     translations = []
 
-    def translate(circuit: QCircuit, device: IBMDevice) -> QuantumCircuit:
+    def translate(
+        circuit: QCircuit, device: IBMDevice, backend_sim: object
+    ) -> QuantumCircuit:
         from mpqp.core.languages import Language
 
+        assert device is IBMDevice.IBM_FEZ
+        assert backend_sim is backend
         translations.append(circuit)
         from qiskit import QuantumCircuit
 
@@ -203,7 +207,7 @@ def test_remote_sample_binding(
     monkeypatch.setattr(ibm, "get_backend", lambda *args: backend)
     monkeypatch.setattr(connection, "get_or_create_ibm_session", lambda *args: session)
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", LocalSampler)
-    result = run(binding, IBMDevice.IBM_FEZ, mode=mode)
+    result = run(binding, IBMDevice.IBM_LEAST_BUSY, mode=mode)
     assert len(submitted) == 1
     assert len(translations) == 1
     [(pubs, shots)] = submitted
@@ -274,6 +278,13 @@ def test_vectorized_remote_sample_binding_on_fake_backend(
     assert isinstance(repeated, BasisMeasure)
     first.targets.clear()
     assert repeated.targets == [0]
+    first_circuit = result[0].job.circuit
+    assert isinstance(first_circuit, QCircuit)
+    first_gate = first_circuit.gates[0]
+    first_gate.targets.clear()
+    repeated_circuit = result[2].job.circuit
+    assert isinstance(repeated_circuit, QCircuit)
+    assert repeated_circuit.gates[0].targets == variable.gates[0].targets == [0]
     assert measure.targets == []
     assert measure.c_targets is None
     assert variable.measurements == fixed.measurements == []
@@ -315,8 +326,40 @@ def test_sample_binding_rejects_zero_shots() -> None:
         ibm._prepare_ibm_binding(Job(JobType.SAMPLE, binding, IBMDevice.IBM_FEZ))
 
 
-@pytest.mark.parametrize("difference", ["none", "targets", "basis", "c_targets"])
-def test_sampler_groups_compatible_measurements(difference: str) -> None:
+def test_sampler_prepares_current_circuit_measurement_and_target() -> None:
+    from qiskit.primitives import StatevectorSampler
+    from qiskit.primitives.containers.sampler_pub import SamplerPub
+    from qiskit.providers.fake_provider import GenericBackendV2
+
+    circuit = QCircuit([X(0), X(1)])
+    measure = BasisMeasure([0], shots=16)
+    binding = CircuitBinding(circuit, measurements=measure)
+    job = Job(JobType.SAMPLE, binding, IBMDevice.IBM_FEZ)
+    backend = GenericBackendV2(2, seed=123, noise_info=False)
+
+    def sample() -> tuple[int, list[int]]:
+        prepared = ibm._prepare_ibm_binding(job, backend)
+        assert isinstance(prepared, ibm._IBMSamplerBinding)
+        [pub] = prepared.pubs
+        raw = StatevectorSampler(seed=123).run([pub]).result()
+        result = ibm._extract_ibm_binding_results([raw[0]], prepared, IBMDevice.IBM_FEZ)
+        return SamplerPub.coerce(pub).circuit.num_qubits, result[0].counts
+
+    assert sample() == (2, [0, 16])
+    circuit.add(X(0))
+    assert sample() == (2, [16, 0])
+    measure.targets[0] = 1
+    assert sample() == (2, [0, 16])
+    backend = GenericBackendV2(3, seed=123, noise_info=False)
+    assert sample() == (3, [0, 16])
+
+
+@pytest.mark.parametrize(
+    "difference", ["none", "targets", "basis", "c_targets", "dynamic"]
+)
+def test_sampler_groups_compatible_measurements(
+    difference: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from copy import deepcopy
 
     from qiskit.primitives.containers.sampler_pub import SamplerPub
@@ -331,11 +374,23 @@ def test_sampler_groups_compatible_measurements(difference: str) -> None:
         second = BasisMeasure([0, 1], shots=32, basis=HadamardBasis(2))
     elif difference == "c_targets":
         second = BasisMeasure([0, 1], c_targets=[1, 0], shots=32)
+    elif difference == "dynamic":
+        first = BasisMeasure(shots=32)
+        QCircuit([first], nb_qubits=1)
+        second = BasisMeasure([0], c_targets=[0], shots=32)
     binding = CircuitBinding(
         QCircuit([X(0)], nb_qubits=2),
         measurements=[first, second],
         mode=BindingMode.ZIP,
     )
+    without_measurements = QCircuit.without_measurements
+    builds: list[QCircuit] = []
+
+    def build(circuit: QCircuit, deep_copy: bool = True) -> QCircuit:
+        builds.append(circuit)
+        return without_measurements(circuit, deep_copy)
+
+    monkeypatch.setattr(QCircuit, "without_measurements", build)
     prepared = ibm._prepare_ibm_binding(
         Job(JobType.SAMPLE, binding, IBMDevice.AER_SIMULATOR)
     )
@@ -343,4 +398,7 @@ def test_sampler_groups_compatible_measurements(difference: str) -> None:
     pubs = [SamplerPub.coerce(pub) for pub in prepared.pubs]
     shapes = [pub.shape for pub in pubs]
     assert shapes == ([(2,)] if difference == "none" else [(1,), (1,)])
+    assert len(builds) == len(pubs)
     assert all(pub.parameter_values.num_parameters == 0 for pub in pubs)
+    if difference == "dynamic":
+        assert [pub.circuit.num_clbits for pub in pubs] == [2, 1]
