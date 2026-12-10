@@ -63,6 +63,29 @@ def test_unmeasured_binding_does_not_request_measurement_optimization():
 
 
 @pytest.mark.provider("braket")
+@pytest.mark.parametrize("optimize_measurement", [False, True])
+def test_outer_noise_reaches_nested_braket_bindings(optimize_measurement: bool):
+    from mpqp.noise import BitFlip
+
+    circuit = QCircuit([X(0)])
+    nested = CircuitBinding(CircuitBinding(circuit))
+    binding = CircuitBinding(
+        nested,
+        measurements=ExpectationMeasure(
+            Observable(pZ), shots=1000, optimize_measurement=optimize_measurement
+        ),
+        noises=[BitFlip(0.5, [0])],
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    # A 50% bit flip after X produces equal populations of |0> and |1>.
+    assert result.results[0].expectation_values == pytest.approx(0.0, abs=0.2)
+    assert circuit.noises == []
+    assert nested.noises is None
+
+
+@pytest.mark.provider("braket")
 @pytest.mark.parametrize("mode", list(BindingMode))
 def test_outer_measurement_keeps_nested_parameter_sweep_grouped(mode: BindingMode):
     theta = Symbol("theta")
