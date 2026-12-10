@@ -168,14 +168,7 @@ def __translate_binding_circuits(
         if isinstance(circuit, CircuitBinding):
             __translate_binding_circuits(circuit, device, result)
         else:
-            if result.get(id(circuit)) is not None:
-                from warnings import warn
-
-                warn(
-                    "Several instances of the same circuit were found in the same CircuitBinding, it may lead to repeated executions."
-                )
-
-            else:
+            if id(circuit) not in result:
                 if isinstance(device, AWSDevice):
                     if cb.noises:
                         translated_circuit = (

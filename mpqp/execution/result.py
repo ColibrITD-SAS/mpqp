@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Iterator
-from copy import copy
+from copy import copy, deepcopy
 from numbers import Complex
 from typing import TYPE_CHECKING, Any, Optional, Union, overload
 
@@ -371,8 +371,8 @@ class Result:
         """See parameter description."""
         self._data = data
         self.label = label
-        self.input_circuit = input_circuit
-        """See parameter description."""
+        self._input_circuit = input_circuit
+        self._copy_input_circuit_on_access = False
         if isinstance(job.circuit, CircuitBinding):
             if len(job.circuit.circuits) == 1:
                 if TYPE_CHECKING:
@@ -469,6 +469,25 @@ class Result:
             self.samples.sort(key=lambda sample: sample.bin_str)
         else:
             raise ValueError(f"{job.job_type} not handled")
+
+    @property
+    def input_circuit(self) -> Optional[QCircuit]:
+        """Original circuit associated with this binding result, when available."""
+        if self._copy_input_circuit_on_access:
+            self._input_circuit = deepcopy(self._input_circuit)
+            self._copy_input_circuit_on_access = False
+        return self._input_circuit
+
+    @input_circuit.setter
+    def input_circuit(self, circuit: Optional[QCircuit]) -> None:
+        self._input_circuit = circuit
+        self._copy_input_circuit_on_access = False
+
+    def _isolate_binding_context(self) -> None:
+        """Detach a result from the other uses of a shared execution circuit."""
+        device = self.job.device
+        self.job = deepcopy(self.job, {id(device): device})
+        self._copy_input_circuit_on_access = True
 
     @property
     def device(self) -> AvailableDevice:

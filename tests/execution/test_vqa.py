@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Any, Sequence
 
 import numpy as np
@@ -261,13 +263,23 @@ def test_evaluate_and_parameter_batch_use_zip_binding(
         return original(binding, *args, **kwargs)
 
     monkeypatch.setattr(module, "run", inspected)
-    vqa = VQAModule(
-        [circuit(), circuit(measurement=ExpectationMeasure(Observable(pX)))], DEVICE
+    source = CircuitBinding(
+        QCircuit([Ry(theta, 0)]),
+        measurements=[
+            ExpectationMeasure(Observable(pZ)),
+            ExpectationMeasure(Observable(pX)),
+        ],
     )
+    vqa = VQAModule(source, DEVICE)
     batch = vqa.evaluate_batch([[0.0], [np.pi / 2]], mode=ExecutionMode.BATCH)
     assert len(bindings) == 1
     assert bindings[0].mode is BindingMode.ZIP
-    assert len(bindings[0].unroll()) == 4
+    executions = bindings[0].unroll()
+    assert len(executions) == 4
+    assert len({id(c) for c, _, _ in executions}) == 1
+    assert executions[0][2] is executions[1][2]
+    assert executions[2][2] is executions[3][2]
+    assert executions[0][2] is not executions[2][2]
     assert [
         result.expectation_values for point in batch for result in point
     ] == pytest.approx([1, 0, 0, 1])
@@ -394,10 +406,15 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     assert options == before
 
 
-@pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache"])
+@pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache", "job_gate"])
 def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
     vqa = VQAModule(QCircuit([X(0)]), DEVICE)
     results = vqa.evaluate_batch([[], []])
+    first_job = results[0][0].job.circuit
+    other_job = results[1][0].job.circuit
+    assert isinstance(first_job, QCircuit) and isinstance(other_job, QCircuit)
+    if mutation == "job_gate":
+        first_job.instructions[0].targets[0] = 1
     exposed = results[0][0].input_circuit
     other = results[1][0].input_circuit
     assert exposed is not None and other is not None
@@ -405,7 +422,7 @@ def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
         exposed.add(X(0))
     elif mutation == "gate":
         exposed.instructions[0].targets[0] = 1
-    else:
+    elif mutation == "provider_cache":
         from qiskit import QuantumCircuit
 
         compiled = exposed.transpiled_circuit[DEVICE]
@@ -413,7 +430,39 @@ def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
         compiled.x(0)
     assert len(other.instructions) == 1
     assert other.instructions[0].targets == [0]
+    assert exposed.instructions[0].targets == ([1] if mutation == "gate" else [0])
+    assert other_job.instructions[0].targets == [0]
     np.testing.assert_allclose(vqa.evaluate([])[0].probabilities, [0, 1])
+
+
+def test_concurrent_batches_own_their_circuit_and_measurement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+
+    module = importlib.import_module("mpqp.execution.vqa.vqa")
+    original = module.run
+    ready = Barrier(2, timeout=10)
+    bindings: list[CircuitBinding] = []
+
+    def inspected(binding: CircuitBinding, *args: Any, **kwargs: Any) -> Any:
+        bindings.append(binding)
+        ready.wait()
+        return original(binding, *args, **kwargs)
+
+    vqa = VQAModule(circuit(measurement=BasisMeasure(shots=32)), DEVICE)
+    monkeypatch.setattr(module, "run", inspected)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(vqa.evaluate_batch, [[0.0], [np.pi]], 10)
+        second = pool.submit(vqa.evaluate_batch, [[np.pi], [0.0]], 20)
+        assert [point[0].counts for point in first.result()] == [[10, 0], [0, 10]]
+        assert [point[0].counts for point in second.result()] == [[0, 20], [20, 0]]
+
+    left, right = [binding.unroll() for binding in bindings]
+    assert left[0][0] is left[1][0]
+    assert left[0][2] is left[1][2]
+    assert left[0][0] is not right[0][0]
+    assert left[0][2] is not right[0][2]
 
 
 def test_mixed_shot_counts_preserve_point_and_circuit_order() -> None:

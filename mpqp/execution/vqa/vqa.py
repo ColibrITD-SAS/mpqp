@@ -65,21 +65,6 @@ class _PreparedCircuit:
     measurement: Optional[Measure]
 
 
-@dataclass(frozen=True)
-class _ExecutionRequest:
-    """One ordered execution generated for a parameter vector."""
-
-    index: int
-    circuit: QCircuit
-    values: dict[str, float]
-    measurement: Optional[Measure]
-
-
-def _isolated_execution_circuit(circuit: QCircuit) -> QCircuit:
-    """Copy circuit state and compiled artifacts without recompiling them."""
-    return deepcopy(circuit)
-
-
 @dataclass
 class OptimizerData:
     """Configure one optimization stage.
@@ -164,43 +149,40 @@ class VQAModule:
             binding_execution = deepcopy(circuits).unroll()
         else:
             source = [circuits] if isinstance(circuits, QCircuit) else list(circuits)
-            for circuit in source:
-                owned = deepcopy(circuit)
+            stripped: dict[int, QCircuit] = {}
+            for owned in deepcopy(source):
                 measurements = owned.measurements
                 if len(measurements) > 1:
                     raise ValueError(
                         "VQA circuits must contain at most one measurement."
                     )
+                if id(owned) not in stripped:
+                    stripped[id(owned)] = owned.without_measurements(deep_copy=False)
                 binding_execution.append(
                     (
-                        owned.without_measurements(),
+                        stripped[id(owned)],
                         None,
                         measurements[0] if measurements else None,
                     )
                 )
         if len(binding_execution) == 0:
             raise ValueError("At least one circuit is required.")
-        owned_circuits: dict[int, QCircuit] = {}
-        prepared: list[_PreparedCircuit] = []
-        for circuit, values, measurement in binding_execution:
-            prepared.append(
-                _PreparedCircuit(
-                    circuit=owned_circuits.setdefault(id(circuit), deepcopy(circuit)),
-                    base_values=(
-                        {
-                            str(key): _real_parameter_value(value)
-                            for key, value in values.items()
-                        }
-                        if values is not None
-                        else {}
-                    ),
-                    measurement=deepcopy(measurement),
-                )
+        self._prepared = tuple(
+            _PreparedCircuit(
+                circuit=circuit,
+                base_values={
+                    str(key): _real_parameter_value(value)
+                    for key, value in (values or {}).items()
+                },
+                measurement=measurement,
             )
-        self._prepared: tuple[_PreparedCircuit, ...] = tuple(prepared)
-
+            for circuit, values, measurement in binding_execution
+        )
+        owned_circuits = {
+            id(item.circuit): item.circuit for item in self._prepared
+        }.values()
         symbols: set[Basic] = set().union(
-            *(item.circuit.variables() for item in self._prepared)
+            *(circuit.variables() for circuit in owned_circuits)
         )
         self.variables: tuple[Basic, ...] = tuple(
             sorted(symbols, key=default_sort_key) if parameters is None else parameters
@@ -220,8 +202,8 @@ class VQAModule:
         self.provider_params = provider_params
         self.result = VQAResult()
         if not isinstance(device, ATOSDevice):
-            for item in self._prepared:
-                item.circuit.transpiled_for_device(device)
+            for circuit in owned_circuits:
+                circuit.transpiled_for_device(device)
 
     def _parameters(self, values: OptimizerInput) -> npt.NDArray[np.float64]:
         """Validate and copy a finite real parameter vector."""
@@ -268,36 +250,6 @@ class VQAModule:
             provider_params=provider_params,
         )[0]
 
-    def _binding_values(
-        self, prepared: _PreparedCircuit, parameters: npt.NDArray[np.float64]
-    ) -> dict[str, float]:
-        """Merge fixed values with the current optimizer vector."""
-        optimized_names = {str(variable) for variable in self.variables}
-        values = {
-            key: value
-            for key, value in prepared.base_values.items()
-            if str(key) not in optimized_names
-        }
-        values.update(
-            {
-                str(variable): float(value)
-                for variable, value in zip(self.variables, parameters)
-            }
-        )
-        return values
-
-    def _measurement(
-        self, prepared: _PreparedCircuit, shots: Optional[int]
-    ) -> Optional[Measure]:
-        measurement = deepcopy(prepared.measurement)
-        if measurement is not None and shots is not None:
-            measurement.shots = shots
-        # A zero-shot basis measurement requests a state vector and therefore
-        # must not be translated as a sampling measurement in CircuitBinding.
-        if isinstance(measurement, BasisMeasure) and measurement.shots == 0:
-            return None
-        return measurement
-
     def evaluate_batch(
         self,
         parameter_batch: Sequence[OptimizerInput],
@@ -311,69 +263,83 @@ class VQAModule:
         circuit/binding order. Different job types or shot counts require separate
         ZIP bindings; results are reassembled in their original order.
         """
+        return self._evaluate_batch(
+            [self._parameters(parameters) for parameters in parameter_batch],
+            shots,
+            mode,
+            provider_params,
+        )
+
+    def _evaluate_batch(
+        self,
+        parameter_vectors: Sequence[npt.NDArray[np.float64]],
+        shots: Optional[int],
+        mode: Optional[ExecutionMode],
+        provider_params: Optional[ProviderParams],
+    ) -> tuple[tuple[Result, ...], ...]:
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
-        parameter_vectors = [
-            self._parameters(parameters) for parameters in parameter_batch
-        ]
         if not parameter_vectors:
             raise ValueError("parameter_batch must contain at least one vector.")
 
-        # CircuitBinding requires homogeneous job types. Build one ZIP binding
-        # for each type and shot count, retaining the point-major result order.
-        grouped: dict[tuple[JobType, Optional[int]], list[_ExecutionRequest]] = {}
-        width = len(self._prepared)
-        for point_index, parameters in enumerate(parameter_vectors):
-            for circuit_index, prepared in enumerate(self._prepared):
-                measurement = self._measurement(prepared, shots)
-                if measurement is None:
-                    job_type = JobType.STATE_VECTOR
-                elif isinstance(measurement, ExpectationMeasure):
-                    job_type = JobType.OBSERVABLE
-                elif isinstance(measurement, BasisMeasure):
-                    job_type = JobType.SAMPLE
-                else:
-                    raise TypeError(
-                        f"Unsupported VQA measurement: {type(measurement).__name__}."
-                    )
-                grouped.setdefault(
-                    (job_type, None if measurement is None else measurement.shots), []
-                ).append(
-                    _ExecutionRequest(
-                        index=point_index * width + circuit_index,
-                        circuit=_isolated_execution_circuit(prepared.circuit),
-                        values=self._binding_values(prepared, parameters),
-                        measurement=measurement,
-                    )
-                )
-
-        ordered: list[Optional[Result]] = [None] * (len(parameter_vectors) * width)
-        execution_mode = mode or ExecutionMode.JOB
-        for executions in grouped.values():
-            indices = [execution.index for execution in executions]
-            circuits = [execution.circuit for execution in executions]
-            values = [execution.values for execution in executions]
-            measurements = [execution.measurement for execution in executions]
-            if all(measurement is None for measurement in measurements):
-                binding = CircuitBinding(
-                    circuits=list(circuits),
-                    values=list(values),
-                    mode=BindingMode.ZIP,
-                )
-            elif all(measurement is not None for measurement in measurements):
-                typed_measurements = [
-                    measurement
-                    for measurement in measurements
-                    if measurement is not None
-                ]
-                binding = CircuitBinding(
-                    circuits=circuits,
-                    values=values,
-                    measurements=typed_measurements,
-                    mode=BindingMode.ZIP,
-                )
+        names = tuple(map(str, self.variables))
+        optimized_names = set(names)
+        values = [dict(zip(names, map(float, point))) for point in parameter_vectors]
+        grouped: dict[
+            tuple[JobType, Optional[int]], list[tuple[int, CircuitBinding]]
+        ] = {}
+        memo: dict[int, Any] = {}
+        for circuit_index, prepared in enumerate(self._prepared):
+            measurement = prepared.measurement
+            effective_shots = (
+                None
+                if measurement is None
+                else (measurement.shots if shots is None else shots)
+            )
+            if measurement is None or (
+                isinstance(measurement, BasisMeasure) and effective_shots == 0
+            ):
+                job_type = JobType.STATE_VECTOR
+                measurement = None
+                effective_shots = None
+            elif isinstance(measurement, ExpectationMeasure):
+                job_type = JobType.OBSERVABLE
+            elif isinstance(measurement, BasisMeasure):
+                job_type = JobType.SAMPLE
             else:
-                raise ValueError("A VQA execution group has inconsistent measurements.")
+                raise TypeError(
+                    f"Unsupported VQA measurement: {type(measurement).__name__}."
+                )
+            if measurement is not None and effective_shots is not None:
+                measurement = deepcopy(measurement, memo)
+                measurement.shots = effective_shots
+
+            fixed_values = {
+                name: value
+                for name, value in prepared.base_values.items()
+                if name not in optimized_names
+            }
+            sweep = CircuitBinding(
+                deepcopy(prepared.circuit, memo),
+                values=[fixed_values | point for point in values],
+                measurements=measurement,
+                mode=BindingMode.ZIP,
+            )
+            grouped.setdefault((job_type, effective_shots), []).append(
+                (circuit_index, sweep)
+            )
+
+        width = len(self._prepared)
+        size = len(parameter_vectors)
+        isolate_results = size * width > 1
+        ordered: list[Optional[Result]] = [None] * (size * width)
+        execution_mode = mode or ExecutionMode.JOB
+        for group in grouped.values():
+            binding = (
+                group[0][1]
+                if len(group) == 1
+                else CircuitBinding([sweep for _, sweep in group], mode=BindingMode.ZIP)
+            )
             batch = run(
                 binding,
                 self.backend,
@@ -384,10 +350,14 @@ class VQAModule:
                     else self.provider_params
                 ),
             )
-            if len(batch.results) != len(indices):
+            if len(batch.results) != len(group) * size:
                 raise RuntimeError("Provider returned an unexpected result count.")
-            for index, result in zip(indices, batch.results):
-                ordered[index] = result
+            for group_index, (circuit_index, _) in enumerate(group):
+                for point_index in range(size):
+                    result = batch.results[group_index * size + point_index]
+                    if isolate_results:
+                        result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
+                    ordered[point_index * width + circuit_index] = result
 
         if any(result is None for result in ordered):
             raise RuntimeError("Provider batch did not return every VQA result.")
@@ -424,12 +394,7 @@ class VQAModule:
             This method does not append to optimization history.
         """
         values = self._parameters(current_params)
-        results = self.evaluate(
-            values,
-            shots=shots,
-            mode=mode,
-            provider_params=provider_params,
-        )
+        results = self._evaluate_batch([values], shots, mode, provider_params)[0]
         return self._cost_from_results(values, results)
 
     def cost_batch(
@@ -452,17 +417,11 @@ class VQAModule:
             One validated cost per parameter vector, in input order.
 
         Note:
-            Quantum executions are submitted through evaluate_batch, so providers
-            supporting batches receive all compatible circuits at once.
+            Providers supporting batches receive compatible circuits together.
             This method does not append to optimization history.
         """
         vectors = [self._parameters(parameters) for parameters in parameter_batch]
-        results = self.evaluate_batch(
-            vectors,
-            shots=shots,
-            mode=mode,
-            provider_params=provider_params,
-        )
+        results = self._evaluate_batch(vectors, shots, mode, provider_params)
         return tuple(
             self._cost_from_results(vector, point_results)
             for vector, point_results in zip(vectors, results)
@@ -479,12 +438,7 @@ class VQAModule:
         if self.residual_function is None:
             raise ValueError("TRF requires a residual_function.")
         values = self._parameters(current_params)
-        results = self.evaluate(
-            values,
-            shots=shots,
-            mode=mode,
-            provider_params=provider_params,
-        )
+        results = self._evaluate_batch([values], shots, mode, provider_params)[0]
         raw_residuals = np.asarray(self.residual_function(values, results))
         if np.iscomplexobj(raw_residuals):
             raise ValueError("Residuals must be real.")
@@ -559,12 +513,11 @@ class VQAModule:
         self.result = VQAResult()
 
         def objective(params: OptimizerInput) -> float:
-            values = self._parameters(params)
             value = float(
-                eval_func(values)
+                eval_func(self._parameters(params))
                 if eval_func is not None
                 else self.cost(
-                    values,
+                    params,
                     shots=shots,
                     mode=mode,
                     provider_params=provider_params,
