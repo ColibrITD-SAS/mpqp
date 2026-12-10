@@ -486,7 +486,9 @@ def compute_expectation_value(
         # IBM Runtime's local service copies the backend before using this primitive.
         estimator = BackendEstimatorV2(
             backend=_fake_backend_cache.get(job.device),
-            options={"default_precision": 1 / math.sqrt(nb_shots)} if nb_shots else None,
+            options=(
+                {"default_precision": 1 / math.sqrt(nb_shots)} if nb_shots else None
+            ),
         )
     elif nb_shots != 0:
         from qiskit_ibm_runtime import EstimatorV2 as Runtime_Estimator
@@ -1089,7 +1091,8 @@ def run_aer(job: Job) -> Result | BatchResult:
                 "NoiseModel are ignored when running the circuit on a SimulatedDevice"
             )
         backend_sim = (
-            None if job.job_type == JobType.OBSERVABLE
+            None
+            if job.job_type == JobType.OBSERVABLE
             else job.device.to_noisy_simulator()
         )
     elif job.circuit.noises:
