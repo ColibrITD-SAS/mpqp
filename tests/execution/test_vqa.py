@@ -304,6 +304,30 @@ def test_cost_batch_applies_custom_post_processing_in_order() -> None:
     )
 
 
+def test_costs_and_residuals_use_overridden_evaluations() -> None:
+    class CalibratedVQA(VQAModule):
+        def evaluate(self, *args: Any, **kwargs: Any) -> tuple[Result, ...]:
+            (result,) = super().evaluate(*args, **kwargs)
+            return (Result(result.job, 0.25, None, result.shots),)
+
+        def evaluate_batch(
+            self, *args: Any, **kwargs: Any
+        ) -> tuple[tuple[Result, ...], ...]:
+            return tuple(
+                (Result(result.job, 0.5, None, result.shots),)
+                for (result,) in super().evaluate_batch(*args, **kwargs)
+            )
+
+    vqa = CalibratedVQA(
+        circuit(),
+        DEVICE,
+        residual_function=lambda _, results: np.array([results[0].expectation_values]),
+    )
+    assert vqa.cost([0.0]) == 0.25
+    np.testing.assert_array_equal(vqa.residuals([0.0]), [0.25])
+    assert vqa.cost_batch([[0.0], [np.pi]]) == (0.5, 0.5)
+
+
 def test_population_cost_receives_vectors_and_results_in_public_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

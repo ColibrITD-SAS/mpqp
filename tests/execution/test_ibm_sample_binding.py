@@ -101,6 +101,29 @@ def test_aer_binding_uses_the_selected_measurement() -> None:
     assert sum(result[1].counts[2:]) == 0
 
 
+def test_aer_binding_respects_custom_measurement_translation() -> None:
+    from qiskit.circuit import Clbit, Measure, Qubit
+
+    class ReversedClassicalMeasure(Measure):
+        def broadcast_arguments(
+            self, qargs: list[list[Qubit]], cargs: list[list[Clbit]]
+        ):
+            return super().broadcast_arguments(qargs, [bits[::-1] for bits in cargs])
+
+    class ReversedMeasurement(BasisMeasure):
+        def to_other_language(self, *args: Any, **kwargs: Any) -> Measure:
+            return ReversedClassicalMeasure()
+
+    theta = Symbol("theta")
+    binding = CircuitBinding(
+        QCircuit([Ry(theta, 0)], nb_qubits=2),
+        values=[{theta: 0}, {theta: np.pi}],
+        measurements=ReversedMeasurement([0, 1], shots=32),
+    )
+    results = run(binding, IBMDevice.AER_SIMULATOR)
+    assert [result.counts for result in results] == [[32, 0, 0, 0], [0, 32, 0, 0]]
+
+
 def test_aer_binding_applies_noise_to_each_parameter_set() -> None:
     from mpqp.noise import AmplitudeDamping
 

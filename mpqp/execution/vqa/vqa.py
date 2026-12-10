@@ -460,8 +460,8 @@ class VQAModule:
             This method does not append to optimization history.
         """
         values = self._parameters(current_params)
-        _, results = next(
-            self._evaluate_batches([values], shots, mode, provider_params)
+        results = self.evaluate(
+            values, shots=shots, mode=mode, provider_params=provider_params
         )
         return self._cost_from_results(values, results)
 
@@ -492,12 +492,20 @@ class VQAModule:
             A batch cost function receives the full population once.
             This method does not append to optimization history.
         """
-        evaluated = self._evaluate_batches(
-            (self._parameters(parameters) for parameters in parameter_batch),
-            shots,
-            mode,
-            provider_params,
-        )
+        parameter_vectors = (self._parameters(params) for params in parameter_batch)
+        evaluate_batch = self.evaluate_batch
+        if getattr(evaluate_batch, "__func__", None) is VQAModule.evaluate_batch:
+            evaluated = self._evaluate_batches(
+                parameter_vectors, shots, mode, provider_params
+            )
+        else:
+            batch_vectors = list(parameter_vectors)
+            if not batch_vectors:
+                raise ValueError("parameter_batch must contain at least one vector.")
+            batch_results = evaluate_batch(
+                batch_vectors, shots=shots, mode=mode, provider_params=provider_params
+            )
+            evaluated = zip(batch_vectors, batch_results)
         if self.batch_cost_function is not None:
             vectors, results = zip(*evaluated)
             costs = np.asarray(self.batch_cost_function(np.stack(vectors), results))
@@ -529,8 +537,8 @@ class VQAModule:
         if self.residual_function is None:
             raise ValueError("TRF requires a residual_function.")
         values = self._parameters(current_params)
-        _, results = next(
-            self._evaluate_batches([values], shots, mode, provider_params)
+        results = self.evaluate(
+            values, shots=shots, mode=mode, provider_params=provider_params
         )
         raw_residuals = np.asarray(self.residual_function(values, results))
         if np.iscomplexobj(raw_residuals):

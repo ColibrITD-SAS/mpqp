@@ -958,7 +958,11 @@ def _run_aer_binding(
                         pre_measure.to_other_language(Language.QISKIT),
                         list(reversed(pre_measure.targets)),
                     )
-                template.measure(measure.targets, measure.c_targets)
+                template.append(
+                    measure.to_other_language(Language.QISKIT),
+                    [measure.targets],
+                    [measure.c_targets],
+                )
 
         parameters = list(template.parameters)
         if not parameters:
