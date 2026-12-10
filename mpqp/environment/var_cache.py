@@ -26,14 +26,8 @@ def installed_providers() -> InstalledProviders:
     if find_spec("qiskit") is not None:
         flags |= InstalledProviders.QISKIT
 
-    try:
-        from qiskit_ibm_runtime import (
-            fake_provider,  # pyright: ignore[reportUnusedImport]
-        )
-
+    if find_spec("qiskit_ibm_runtime") is not None:
         flags |= InstalledProviders.QISKIT_IBM_RUNTIME
-    except ImportError:
-        pass
 
     if find_spec("cirq") is not None:
         flags |= InstalledProviders.CIRQ

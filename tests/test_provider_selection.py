@@ -81,3 +81,37 @@ assert Language.MIMIQ.name == 'MIMIQ'
     subprocess.run(
         [sys.executable, '-c', script], check=True, capture_output=True, timeout=30
     )
+
+
+@pytest.mark.parametrize('installed', [False, True], ids=['absent', 'no-fake-provider'])
+def test_ibm_runtime_detection_defers_import(tmp_path: Path, installed: bool):
+    if installed:
+        package = tmp_path / 'qiskit_ibm_runtime'
+        package.mkdir()
+        (package / '__init__.py').touch()
+
+    script = """
+import sys
+
+installed = sys.argv[1] == 'True'
+runtime = 'qiskit_ibm_runtime'
+if installed:
+    sys.path.insert(0, sys.argv[2])
+else:
+    sys.modules[runtime] = None
+
+from mpqp import IBMSimulatedDevice
+from mpqp.environment.var_cache import InstalledProviders, installed_providers
+
+assert (InstalledProviders.QISKIT_IBM_RUNTIME in installed_providers()) == installed
+assert sys.modules.get(runtime) is None
+assert list(IBMSimulatedDevice) == []
+if installed:
+    assert runtime in sys.modules
+"""
+    subprocess.run(
+        [sys.executable, '-X', 'utf8', '-c', script, str(installed), str(tmp_path)],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )

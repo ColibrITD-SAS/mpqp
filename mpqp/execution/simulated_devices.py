@@ -72,21 +72,23 @@ class StaticIBMSimulatedDevice(SimulatedDevice):
             InstalledProviders,
         )
 
-        if InstalledProviders.QISKIT_IBM_RUNTIME in _INSTALLED_MPQP_PROVIDERS:
+        if InstalledProviders.QISKIT_IBM_RUNTIME not in _INSTALLED_MPQP_PROVIDERS:
+            return []
+
+        try:
             from qiskit_ibm_runtime import fake_provider
             from qiskit_ibm_runtime.fake_provider.fake_backend import FakeBackendV2
-
-            fake_imports = fake_provider.__dict__
-            return [
-                (name, device)
-                for name, device in fake_imports.items()
-                if name.startswith("Fake")
-                and not name.startswith(("FakeProvider", "FakeFractional"))
-                and issubclass(device, FakeBackendV2)
-                and "cairo" not in name.lower()
-            ]
-        else:
+        except ImportError:
             return []
+
+        return [
+            (name, device)
+            for name, device in vars(fake_provider).items()
+            if name.startswith("Fake")
+            and not name.startswith(("FakeProvider", "FakeFractional"))
+            and issubclass(device, FakeBackendV2)
+            and "cairo" not in name.lower()
+        ]
 
     def is_retired(self) -> bool:
         """Function used to tell if the simulated device is retired or not.
