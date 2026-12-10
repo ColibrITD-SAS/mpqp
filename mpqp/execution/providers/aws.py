@@ -300,7 +300,7 @@ def run_circuit_binding(
     results = []
     for context in contexts:
         if isinstance(context.measurement, ExpectationMeasure):
-            if context.measurement.optimize_measurement:
+            if context.optimized:
                 from mpqp.tools.pauli_grouping import (
                     reconstruct_full_counts,
                     build_pauli_monomial_expectation_value,

@@ -498,34 +498,35 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         :class:`~mpqp.core.instruction.measurement.expectation_value.ExpectationMeasure`
         whose ``optimize_measurement`` attribute is true and whose commutation
         type is qubit-wise. Compatible terms share a basis-rotation circuit, so
-        one sampled execution supplies all their expectation values. Parameter
-        rows using that same circuit and group are packed into one Braket
+        one sampled execution supplies all their expectation values. Compatible
+        native-observable and sample parameter rows can share a Braket
         ``CircuitBinding``.
 
         Measurements with ``optimize_measurement=False`` or full commutation
-        retain Braket's native observable translation. If no measurement is
-        eligible for grouping, this function delegates to the native translator.
+        retain Braket's native observable translation.
 
         Args:
             binding: Binding containing circuits, parameter rows and measurements.
             device: AWS device targeted by the translation.
-            flatten: If True, no executions in the programSet are going to be grouped together. If False, executions with the same circuit are going to be grouped.
+            flatten: Whether to leave provider entries unpacked. Defaults to
+                False, which combines compatible entries.
 
         Returns:
-            A Braket program set and one ordered context list for each program-set
-            entry. Grouped contexts contain the monomials and eigenvalue diagonals
-            needed to reconstruct the original expectation values from sampled
-            probabilities.
+            A Braket program set and contexts in binding execution order. Each
+            context identifies its provider results; grouped contexts also
+            contain the eigenvalue diagonals used to recover expectations from
+            sampled probabilities.
 
         Raises:
-            ValueError: If grouping is requested for a zero-shot binding or an
-                execution has no expectation measurement.
+            ValueError: If the binding requests zero shots or an execution has
+                no measurement.
             TypeError: If a circuit parameter is not real.
         """
         from braket.program_sets import ProgramSet
         from braket.program_sets import CircuitBinding as BraketBinding
 
         from mpqp.tools.pauli_grouping import pauli_monomial_eigenvalues
+        from mpqp.core.instruction.measurement.pauli_string import CommutingTypes
         from mpqp.tools.binding_utils import (
             translate_binding_circuits,
         )
@@ -550,7 +551,10 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             provider_circuit = translated_circuits[id(circuit)]
             braket_values = [_braket_values(values)] if values is not None else None
             if isinstance(measurement, ExpectationMeasure):
-                if measurement.optimize_measurement:
+                if (
+                    measurement.optimize_measurement
+                    and measurement.commuting_type == CommutingTypes.QUBITWISE
+                ):
                     grouping = measurement.get_pauli_grouping()
                     all_eigenvalues = []
                     result_index = []

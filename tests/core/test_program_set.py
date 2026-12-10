@@ -14,6 +14,7 @@ from mpqp.core.instruction.measurement.pauli_string import (
     CommutingTypes,
     pI,
     pX,
+    pY,
     pZ,
 )
 from mpqp.execution.devices import AWSDevice
@@ -307,6 +308,39 @@ def test_pauli_grouping_shares_one_execution_between_observables():
 
 
 @pytest.mark.provider("braket")
+@pytest.mark.parametrize(
+    "circuit, observable, expected",
+    [
+        (QCircuit([Ry(t, 0)]), Observable(pZ), [1.0, -1.0]),
+        (
+            QCircuit([H(0), CNOT(0, 1), Rz(t, 0)]),
+            Observable(2 * pX @ pX + 3 * pY @ pY),
+            [-1.0, 1.0],
+        ),
+    ],
+)
+def test_full_commutation_binding_uses_native_observables(
+    circuit: QCircuit, observable: Observable, expected: list[float]
+):
+    from mpqp.execution.runner import run
+
+    measure = ExpectationMeasure(
+        observable, shots=100, commuting_type=CommutingTypes.FULL
+    )
+    binding = CircuitBinding(
+        circuit, values=[{"t": 0.0}, {"t": np.pi}], measurements=measure
+    )
+
+    _, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    assert all(not context.optimized for context in contexts)
+    assert [r.expectation_values for r in result.results] == expected
+    assert measure.optimize_measurement
+    assert binding.all_measurement_optimized
+
+
+@pytest.mark.provider("braket")
 @pytest.mark.parametrize("mode", [BindingMode.PRODUCT, BindingMode.ZIP])
 def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMode):
     from mpqp.execution.runner import run
@@ -320,13 +354,15 @@ def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMod
                 shots=100,
             ),
             ExpectationMeasure(
-                Observable(pZ @ pZ), shots=100, commuting_type=CommutingTypes.QUBITWISE
+                Observable(pZ @ pZ), shots=100, commuting_type=CommutingTypes.FULL
             ),
         ],
         mode=mode,
     )
-    program_set, _ = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    program_set, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
     result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert any(context.optimized for context in contexts)
+    assert any(not context.optimized for context in contexts)
     expected = (
         [{"ZI": 1.0, "IZ": -1.0}, -1.0, {"ZI": -1.0, "IZ": -1.0}, 1.0]
         if mode == BindingMode.PRODUCT
