@@ -299,6 +299,65 @@ def test_cost_batch_applies_custom_post_processing_in_order() -> None:
     )
 
 
+def test_population_cost_receives_vectors_and_results_in_public_order() -> None:
+    vectors = [[2.0, 0.4], [0.5, -0.7], [1.0, 0.2]]
+    calls = []
+
+    def population_cost(
+        params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
+    ) -> npt.NDArray[np.float64]:
+        calls.append(len(params))
+        np.testing.assert_array_equal(params, vectors)
+        first = np.array([row[0].expectation_values for row in results], dtype=float)
+        second = np.array([row[1].probabilities[0] for row in results])
+        third = np.array([row[2].expectation_values for row in results], dtype=float)
+        return params[:, 0] * first + 3 * second + 5 * third
+
+    vqa = VQAModule(
+        [
+            circuit(measurement=ExpectationMeasure(Observable(pZ), shots=0)),
+            QCircuit([Ry(theta, 0)]),
+            circuit(measurement=ExpectationMeasure(Observable(pX), shots=0)),
+        ],
+        DEVICE,
+        parameters=[scale, theta],
+        cost_function=lambda params, _: float(params[0]),
+        batch_cost_function=population_cost,
+    )
+    assert vqa.cost(vectors[0]) == 2.0
+    assert not calls
+    assert vqa.cost_batch(vectors) == pytest.approx(
+        [s * np.cos(t) + 3 * np.cos(t / 2) ** 2 + 5 * np.sin(t) for s, t in vectors]
+    )
+    assert calls == [3]
+    assert not vqa.result.loss_total
+
+
+@pytest.mark.parametrize(
+    "costs", [0.0, [], [1.0, 2.0], [[1.0]], [np.nan], [np.inf], [1 + 0j], ["1"]]
+)
+def test_population_cost_rejects_invalid_output(costs: Any) -> None:
+    vqa = VQAModule(circuit(), DEVICE, batch_cost_function=lambda *_: costs)
+    with pytest.raises(ValueError, match="Batch cost function"):
+        vqa.cost_batch([[0.4]])
+
+
+def test_population_cost_propagates_callback_error_after_input_validation() -> None:
+    error = RuntimeError("post-processing failed")
+
+    def fail(*_: Any) -> Sequence[float]:
+        raise error
+
+    vqa = VQAModule(circuit(), DEVICE, batch_cost_function=fail)
+    with pytest.raises(ValueError, match="parameter_batch"):
+        vqa.cost_batch([])
+    with pytest.raises(ValueError):
+        vqa.cost_batch([[0.4], [0.1, 0.2]])
+    with pytest.raises(RuntimeError) as exc_info:
+        vqa.cost_batch([[0.4]])
+    assert exc_info.value is error
+
+
 def test_minimize_stages_carries_parameters_without_mutating_configs() -> None:
     initial_values = []
 
@@ -404,6 +463,33 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     )
     assert callbacks
     assert options == before
+
+
+def test_cmaes_uses_population_cost_for_every_generation() -> None:
+    pytest.importorskip("cma")
+    tested: list[npt.NDArray[np.float64]] = []
+
+    def population_cost(
+        params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
+    ) -> list[float]:
+        tested.append(params.copy())
+        values = [row[0].expectation_values for row in results]
+        assert all(isinstance(value, float) for value in values)
+        return [value for value in values if isinstance(value, float)]
+
+    vqa = VQAModule(circuit(), DEVICE, batch_cost_function=population_cost)
+    solution = vqa.minimize(
+        OptimizerData(
+            Optimizer.CMAES,
+            [1.0],
+            maxiter=2,
+            optimizer_options={"seed": 42, "verbose": -9, "popsize": 4},
+        )
+    )
+    assert [len(population) for population in tested] == [4, 4]
+    assert solution.loss_total == pytest.approx(np.cos(np.concatenate(tested)[:, 0]))
+    assert solution.loss == pytest.approx(min(solution.loss_total))
+    assert solution.loss == pytest.approx(np.cos(solution.angles[theta]))
 
 
 @pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache", "job_gate"])

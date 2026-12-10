@@ -44,6 +44,10 @@ OptimizerCallable = Callable[
 OptimizerCallback = Callable[[OptimizerInput], None]
 OptimizerBounds = Bounds | Sequence[tuple[Optional[float], Optional[float]]]
 CostFunction = Callable[[npt.NDArray[np.float64], Sequence[Result]], float]
+BatchCostFunction = Callable[
+    [npt.NDArray[np.float64], Sequence[Sequence[Result]]],
+    Sequence[float] | npt.NDArray[np.floating[Any] | np.integer[Any]],
+]
 ResidualFunction = Callable[
     [npt.NDArray[np.float64], Sequence[Result]], npt.NDArray[np.float64]
 ]
@@ -123,6 +127,11 @@ class VQAModule:
             :attr:`Optimizer.TRF`.
         provider_params: Provider-specific execution configuration used by
             default for every evaluation.
+        batch_cost_function: Optional post-processing for :meth:`cost_batch`,
+            including CMA-ES populations. Receives a matrix with one parameter
+            vector per row and the corresponding results in circuit order.
+            Returns one finite real cost per row, in input order. Defaults to
+            evaluating the scalar cost for each row.
 
     Raises:
         ValueError: If circuits are empty or parameters contain duplicates,
@@ -143,6 +152,7 @@ class VQAModule:
         cost_function: Optional[CostFunction] = None,
         residual_function: Optional[ResidualFunction] = None,
         provider_params: Optional[ProviderParams] = None,
+        batch_cost_function: Optional[BatchCostFunction] = None,
     ) -> None:
         binding_execution: list[BindingExecution] = []
         if isinstance(circuits, CircuitBinding):
@@ -198,6 +208,7 @@ class VQAModule:
 
         self.backend = device
         self.cost_function = cost_function
+        self.batch_cost_function = batch_cost_function
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
@@ -416,12 +427,28 @@ class VQAModule:
         Returns:
             One validated cost per parameter vector, in input order.
 
+        Raises:
+            ValueError: If inputs are invalid or the batch cost function does
+                not return one finite real cost per vector.
+
         Note:
             Providers supporting batches receive compatible circuits together.
             This method does not append to optimization history.
         """
         vectors = [self._parameters(parameters) for parameters in parameter_batch]
         results = self._evaluate_batch(vectors, shots, mode, provider_params)
+        if self.batch_cost_function is not None:
+            costs = np.asarray(self.batch_cost_function(np.stack(vectors), results))
+            if costs.shape != (len(vectors),):
+                raise ValueError(
+                    "Batch cost function must return a 1D array with one cost per vector."
+                )
+            if costs.dtype.kind not in "iuf":
+                raise ValueError("Batch cost function must return finite real costs.")
+            losses = tuple(map(float, costs))
+            if not np.all(np.isfinite(losses)):
+                raise ValueError("Batch cost function must return finite real costs.")
+            return losses
         return tuple(
             self._cost_from_results(vector, point_results)
             for vector, point_results in zip(vectors, results)
