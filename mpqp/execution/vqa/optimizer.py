@@ -1,9 +1,7 @@
-"""For now, our minimizer is a wrapper around ``scipy``'s minimizer. The
-:class:`Optimizer` enum lists all the methods validated with the rest of the
-library."""
+"""SciPy and CMA-ES minimization for variational algorithms."""
 
-from enum import Enum
 from copy import deepcopy
+from enum import Enum
 from typing import Any, Callable, Optional, Sequence, Union
 
 import numpy as np
@@ -39,6 +37,7 @@ def run_optimizer(
     batch_eval: Optional[
         Callable[[Sequence[npt.NDArray[np.float64]]], Sequence[float]]
     ] = None,
+    generation_best: Optional[list[tuple[float, tuple[float, ...]]]] = None,
 ) -> tuple[float, npt.NDArray[np.float64]]:
     """Minimize an objective using SciPy or the optional CMA-ES implementation.
 
@@ -49,8 +48,11 @@ def run_optimizer(
         optimizer_options: Optimizer-specific options, copied before use.
             CMA-ES accepts ``sigma0`` for its initial search scale.
         callback: Function receiving the current parameters after each iteration.
+            For CMA-ES, these are the best parameters seen so far.
         batch_eval: Optional population evaluator for CMA-ES. Results must
             follow the order of candidate vectors. Ignored by SciPy optimizers.
+        generation_best: Optional list to append each CMA-ES generation's lowest
+            cost and corresponding parameters to before calling ``callback``.
 
     Returns:
         Best loss reported by the optimizer and its corresponding parameters.
@@ -81,9 +83,18 @@ def run_optimizer(
             else:
                 fit = [float(eval_func(np.asarray(x, dtype=float))) for x in solutions]
 
+            best_member = None
+            if generation_best is not None:
+                best_index = min(
+                    range(len(fit)), key=lambda i: (np.isnan(fit[i]), fit[i])
+                )
+                best_member = fit[best_index], tuple(map(float, solutions[best_index]))
+
             es.tell(solutions, fit)
             es.disp()
 
+            if generation_best is not None and best_member is not None:
+                generation_best.append(best_member)
             if callback is not None:
                 callback(np.asarray(es.best.x, dtype=float))
 

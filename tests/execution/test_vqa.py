@@ -438,14 +438,28 @@ def test_shot_priority_and_vqa_provider_options(
 
 def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     pytest.importorskip("cma")
-    options = {"seed": 42, "verbose": -9, "sigma0": 0.3, "tolfun": 1e-10}
+    popsize = 6
+    options = {
+        "seed": 42,
+        "verbose": -9,
+        "sigma0": 0.3,
+        "tolfun": 1e-10,
+        "popsize": popsize,
+    }
     before = options.copy()
     callbacks = []
+    tested: list[tuple[tuple[float, ...], float]] = []
     vqa = VQAModule(
         circuit(),
         DEVICE,
         parameters=[theta, scale],
     )
+
+    def cost(x: OptimizerInput) -> float:
+        value = float(np.dot(x, x))
+        tested.append((tuple(x), value))
+        return value
+
     result = vqa.minimize(
         OptimizerData(
             Optimizer.CMAES,
@@ -454,7 +468,7 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
             optimizer_options=options,
             callback=lambda x: callbacks.append(x.copy()),
         ),
-        eval_func=lambda x: float(np.dot(x, x)),
+        eval_func=cost,
     )
     assert result.loss < 1e-7
     assert result.loss == pytest.approx(min(result.loss_total))
@@ -462,32 +476,57 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
         result.loss
     )
     assert callbacks
+    assert len(result.generation_best) == len(callbacks)
+    assert len(tested) == len(callbacks) * popsize
+    for generation, (loss, parameters) in enumerate(result.generation_best):
+        start = popsize * generation
+        population = tested[start : start + popsize]
+        assert loss == min(cost for _, cost in population)
+        assert (parameters, loss) in population
     assert options == before
 
 
 def test_cmaes_uses_population_cost_for_every_generation() -> None:
     pytest.importorskip("cma")
     tested: list[npt.NDArray[np.float64]] = []
+    callbacks: list[tuple[float, ...]] = []
 
     def population_cost(
         params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
     ) -> list[float]:
+        offset = 10 * len(tested)
         tested.append(params.copy())
         values = [row[0].expectation_values for row in results]
         assert all(isinstance(value, float) for value in values)
-        return [value for value in values if isinstance(value, float)]
+        return [value + offset for value in values if isinstance(value, float)]
 
     vqa = VQAModule(circuit(), DEVICE, batch_cost_function=population_cost)
+
+    def callback(params: OptimizerInput) -> None:
+        callbacks.append(tuple(params))
+        assert len(vqa.result.generation_best) == len(callbacks)
+
     solution = vqa.minimize(
         OptimizerData(
             Optimizer.CMAES,
             [1.0],
             maxiter=2,
             optimizer_options={"seed": 42, "verbose": -9, "popsize": 4},
+            callback=callback,
         )
     )
     assert [len(population) for population in tested] == [4, 4]
-    assert solution.loss_total == pytest.approx(np.cos(np.concatenate(tested)[:, 0]))
+    expected = np.concatenate([np.cos(tested[0][:, 0]), 10 + np.cos(tested[1][:, 0])])
+    assert solution.loss_total == pytest.approx(expected)
+    for offset, population, (loss, params) in zip(
+        (0, 10), tested, solution.generation_best
+    ):
+        best = int(np.argmin(np.cos(population[:, 0])))
+        assert loss == pytest.approx(offset + np.cos(population[best, 0]))
+        assert params == tuple(population[best])
+    first, second = solution.generation_best
+    assert second[0] > first[0]
+    assert callbacks == [first[1], first[1]]
     assert solution.loss == pytest.approx(min(solution.loss_total))
     assert solution.loss == pytest.approx(np.cos(solution.angles[theta]))
 

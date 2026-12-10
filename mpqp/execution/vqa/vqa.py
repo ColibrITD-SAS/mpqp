@@ -81,7 +81,8 @@ class OptimizerData:
         maxiter: Maximum iterations, overriding the corresponding option.
         optimizer_options: Options forwarded to the selected optimizer.
         callback: Function called with the current parameters after an iteration.
-            Supported by SciPy and CMA-ES, but not custom optimizers.
+            CMA-ES passes the best parameters seen so far. Custom optimizers
+            do not support callbacks.
         jac: Derivative of the complete objective for SciPy optimizers.
         bounds: SciPy parameter bounds. For CMA-ES, use optimizer options.
     """
@@ -107,6 +108,12 @@ class VQAResult:
     """Final loss reported by the optimizer."""
     optimizer_results: Optional[OptimizeResult] = None
     """Optimizer output; unavailable until optimization completes."""
+    generation_best: list[tuple[float, tuple[float, ...]]] = field(default_factory=list)
+    """Each CMA-ES generation's lowest cost and its parameters in module order.
+
+    Entries are available before the corresponding callback. Empty for other
+    optimizers.
+    """
 
     def __str__(self) -> str:
         return f"Loss: {self.loss} \nAngles: {self.angles}"
@@ -648,6 +655,7 @@ class VQAModule:
                 options,
                 callback=optimizer_data.callback,
                 batch_eval=batch_objective if eval_func is None else None,
+                generation_best=self.result.generation_best,
             )
             res = OptimizeResult(fun=loss, x=params)
         elif isinstance(optimizer_data.method, Optimizer):
