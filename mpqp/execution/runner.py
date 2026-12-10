@@ -18,16 +18,18 @@ return the corresponding job id and :class:`~mpqp.execution.job.Job` object.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from itertools import pairwise
+from math import isfinite
+from numbers import Real
 from textwrap import indent
-from typing import TYPE_CHECKING, Literal, Optional, Sequence, Union, overload
+from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence, Union, overload
 
 import numpy as np
 
 from mpqp.core._types import BindingParameters
-from mpqp.core.binding import CircuitBinding
+from mpqp.core.binding import BindingExecution, CircuitBinding
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.breakpoint import Breakpoint
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
@@ -47,9 +49,16 @@ from mpqp.execution.devices import (
 )
 from mpqp.execution.job import ExecutionMode, Job, JobStatus, JobType
 from mpqp.execution.providers.atos import run_atos, submit_QLM
-from mpqp.execution.providers.aws import run_braket, submit_job_braket
+from mpqp.execution.providers.aws import (
+    run_braket,
+    run_local_exact_braket_binding,
+    submit_job_braket,
+)
 from mpqp.execution.providers.azure import run_azure, submit_job_azure
-from mpqp.execution.providers.google import run_google
+from mpqp.execution.providers.google import (
+    run_google,
+    run_local_exact_cirq_binding,
+)
 from mpqp.execution.providers.ibm import run_ibm, submit_remote_ibm
 from mpqp.execution.providers.providers_params import (
     BraketParams,
@@ -591,6 +600,91 @@ def _run_single(
         raise NotImplementedError(f"Device {device} not handled")
 
 
+def _run_local_exact_binding(
+    executions: Sequence[BindingExecution],
+    device: AvailableDevice,
+    mode: ExecutionMode,
+    display_breakpoints: bool,
+) -> BatchResult | None:
+    """Reuse native circuits and one simulator for clean, affine sweeps."""
+    from sympy import Expr, Symbol
+
+    from mpqp.core.instruction.gates.native_gates import NoParameterGate, Rx, Ry, Rz
+
+    templates: dict[tuple[int, int], tuple[QCircuit, dict[Expr, Symbol]]] = {}
+    prepared: list[tuple[QCircuit, BindingParameters | None, dict[str, float]]] = []
+    for circuit, values, measurement in executions:
+        if (
+            not isinstance(measurement, ExpectationMeasure)
+            or measurement.shots != 0
+            or measurement.optim_diagonal
+            or circuit.noises
+            or (display_breakpoints and circuit.breakpoints)
+        ):
+            return None
+
+        key = (id(circuit), id(measurement))
+        if key not in templates:
+            for gate in circuit.gates:
+                if isinstance(gate, NoParameterGate):
+                    continue
+                if not isinstance(gate, (Rx, Ry, Rz)):
+                    return None
+                angle = gate.theta
+                if isinstance(angle, Expr) and angle.free_symbols:
+                    polynomial = angle.as_poly()
+                    if polynomial is None or polynomial.total_degree() > 1:
+                        return None
+            executable = circuit.without_measurements()
+            executable.add(deepcopy(measurement))
+            variables = circuit.variables()
+            prefix = "mpqp_parameter_"
+            while any(str(symbol).startswith(prefix) for symbol in variables):
+                prefix = "_" + prefix
+            # Keep user parameter names out of provider-specific namespaces.
+            names = {
+                symbol: Symbol(f"{prefix}{index}")
+                for index, symbol in enumerate(variables)
+            }
+            templates[key] = (executable, names)
+
+        executable, names = templates[key]
+        bindings: dict[str, float] = {}
+        for parameter, value in (values or {}).items():
+            symbol = Symbol(parameter) if isinstance(parameter, str) else parameter
+            name = names.get(symbol)
+            if (
+                name is None
+                or name.name in bindings
+                or not isinstance(value, Real)
+                or not isfinite(value)
+            ):
+                return None
+            bindings[name.name] = float(value)
+        if len(bindings) != len(names):
+            return None
+        prepared.append((executable, values, bindings))
+
+    native_templates = {}
+    for executable, names in templates.values():
+        template = executable.subs(names) if names else executable
+        try:
+            native_templates[id(executable)] = template.transpiled_for_device(device)
+        except (NotImplementedError, TypeError, ValueError):
+            return None
+
+    def jobs() -> Iterator[tuple[Job, Any, dict[str, float]]]:
+        for executable, values, bindings in prepared:
+            concrete = executable.subs(values) if values is not None else executable
+            job = generate_job(concrete, device, exec_mode=mode)
+            job.status = JobStatus.INIT
+            yield job, native_templates[id(executable)], bindings
+
+    if device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR:
+        return run_local_exact_cirq_binding(jobs())
+    return run_local_exact_braket_binding(jobs())
+
+
 def _run_circuit_binding(
     circuit_binding: CircuitBinding,
     device: AvailableDevice,
@@ -647,7 +741,24 @@ def _run_circuit_binding(
     job = generate_job(circuit_binding, device, exec_mode=execution_mode)
     job._binding_executions = plan.executions  # pyright: ignore[reportPrivateUsage]
 
-    if isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
+    local_exact_result = None
+    if (
+        job.job_type == JobType.OBSERVABLE
+        and circuit_binding.shots == 0
+        and len(plan.executions) > 1
+        and not circuit_binding.noises
+        and (
+            device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+            or (device == AWSDevice.BRAKET_LOCAL_SIMULATOR and provider_params is None)
+        )
+    ):
+        local_exact_result = _run_local_exact_binding(
+            plan.executions, device, execution_mode, display_breakpoints
+        )
+
+    if local_exact_result is not None:
+        result = local_exact_result
+    elif isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
         if provider_params is not None and not isinstance(
             provider_params, QiskitParams
         ):

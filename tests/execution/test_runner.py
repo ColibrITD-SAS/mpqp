@@ -1,3 +1,6 @@
+from typing import cast
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from sympy import Symbol
@@ -5,8 +8,10 @@ from sympy import Symbol
 from mpqp import (
     AWSDevice,
     BasisMeasure,
+    BindingMode,
     CircuitBinding,
     ExpectationMeasure,
+    GOOGLEDevice,
     H,
     IBMDevice,
     Observable,
@@ -24,9 +29,11 @@ from mpqp import (
 )
 from mpqp.core.instruction.measurement import PauliString
 from mpqp.execution import adjust_measure
+from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import Result, Sample
+from mpqp.noise import AmplitudeDamping
 from mpqp.tools.errors import NumberQubitsError
 from mpqp.tools.maths import matrix_eq
 
@@ -230,6 +237,96 @@ def test_run_batch_order_is_circuit_major():
         ("c2", devices[0]),
         ("c2", devices[1]),
     ]
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, marks=pytest.mark.provider("cirq")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+    ]
+)
+def local_exact_device(request: pytest.FixtureRequest) -> AvailableDevice:
+    return request.param
+
+
+@pytest.mark.parametrize("reuse_circuit", [False, True])
+def test_local_exact_binding_reuses_each_template(
+    local_exact_device: AvailableDevice, reuse_circuit: bool
+):
+    # Braket reserves both names. Bind their values without altering the MPQP input.
+    theta, offset = Symbol("b"), Symbol("q")
+    first = QCircuit([Ry(theta + offset, 0)])
+    second = first if reuse_circuit else QCircuit([Ry(2 * theta - offset, 0)])
+    angles = np.linspace(-1, 1, 13)
+    values = [{str(theta): angle, str(offset): 0.24} for angle in angles]
+    binding = CircuitBinding(
+        [
+            CircuitBinding(
+                first, values=values, measurements=ExpectationMeasure(Observable(pZ))
+            ),
+            CircuitBinding(
+                second, values=values, measurements=ExpectationMeasure(Observable(pX))
+            ),
+        ],
+        mode=BindingMode.ZIP,
+    )
+    if local_exact_device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR:
+        from cirq.sim.sparse_simulator import Simulator
+
+        constructor = patch("cirq.sim.sparse_simulator.Simulator", wraps=Simulator)
+    else:
+        from mpqp.execution.providers.aws import get_braket_device
+
+        constructor = patch(
+            "mpqp.execution.providers.aws.get_braket_device", wraps=get_braket_device
+        )
+
+    with constructor as simulator, patch.object(
+        QCircuit, "to_other_device", autospec=True, side_effect=QCircuit.to_other_device
+    ) as translate:
+        results = run(binding, local_exact_device)
+
+    assert simulator.call_count == 1
+    assert translate.call_count == 2
+    second_angles = angles + 0.24 if reuse_circuit else 2 * angles - 0.24
+    np.testing.assert_allclose(
+        [cast(float, result.expectation_values) for result in results],
+        np.concatenate([np.cos(angles + 0.24), np.sin(second_angles)]),
+        atol=2e-7,
+    )
+    assert all(
+        result.input_circuit is circuit
+        for result, circuit in zip(results, [first] * 13 + [second] * 13, strict=True)
+    )
+    assert first.variables() == second.variables() == {theta, offset}
+    assert first.measurements == second.measurements == []
+
+
+@pytest.mark.provider("cirq")
+@pytest.mark.parametrize("noisy_first", [False, True])
+def test_cirq_exact_bindings_isolate_noise(noisy_first: bool):
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    measurement = ExpectationMeasure(Observable(pZ))
+    values = [{"theta": float(np.pi)}, {"theta": 0.0}]
+    for noisy in (noisy_first, not noisy_first):
+        binding = CircuitBinding(
+            circuit,
+            values=values,
+            measurements=measurement,
+            noises=[AmplitudeDamping(1.0, gates=[Ry])] if noisy else None,
+        )
+        results = run(binding, GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
+        np.testing.assert_allclose(
+            [cast(float, result.expectation_values) for result in results],
+            [1.0 if noisy else -1.0, 1.0],
+            atol=1e-7,
+        )
+    assert circuit.noises == []
 
 
 @pytest.mark.provider("quantinuum")

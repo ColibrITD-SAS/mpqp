@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Union, cast
 
 from mpqp.core.circuit import QCircuit
@@ -20,7 +21,7 @@ from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
 from mpqp.execution.devices import GOOGLEDevice
 from mpqp.execution.job import Job, JobStatus, JobType
-from mpqp.execution.result import Result, Sample, StateVector
+from mpqp.execution.result import BatchResult, Result, Sample, StateVector
 from mpqp.noise import NoiseModel
 
 
@@ -479,6 +480,26 @@ def run_google_remote(job: Job) -> Result:
         raise NotImplementedError(
             f"{job.device} is not handled for the moment. Only IonQ is supported"
         )
+
+
+def run_local_exact_cirq_binding(
+    executions: Iterable[tuple[Job, CirqCircuit, dict[str, float]]],
+) -> BatchResult:
+    """Resolve each exact binding on one local simulator."""
+    from cirq import TParamKey, resolve_parameters
+    from cirq.sim.sparse_simulator import Simulator
+
+    simulator = Simulator(noise=None)
+    results: list[Result] = []
+    for job, native, bindings in executions:
+        parameters: dict[TParamKey, float] = {
+            name: value for name, value in bindings.items()
+        }
+        circuit = resolve_parameters(native, parameters) if parameters else native.copy()
+        assert isinstance(job.circuit, QCircuit)
+        job.circuit.transpiled_circuit[job.device] = circuit
+        results.append(run_cirq_observable(job, circuit, simulator))
+    return BatchResult(results)
 
 
 def run_local(job: Job) -> Result:

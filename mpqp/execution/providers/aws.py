@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from contextlib import contextmanager
 from numbers import Real
 from typing import TYPE_CHECKING, Optional
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from braket.circuits import Circuit
     from braket.circuits.observables import Hermitian
     from braket.devices.device import Device as BraketDevice
+    from braket.ir.openqasm import Program
     from braket.program_sets import ProgramSet
     from braket.tasks import GateModelQuantumTaskResult, QuantumTask
     from braket.tasks.program_set_quantum_task_result import (
@@ -731,25 +733,67 @@ def _run_exact_braket_observables(
 
     from braket.circuits.serialization import IRType
     from braket.ir.openqasm import Program
-    from braket.tasks import GateModelQuantumTaskResult
 
     assert isinstance(job.measure, ExpectationMeasure)
     exact_circuit = deepcopy(transpiled_circuit)
     result_specs = _prepare_exact_braket_observables(job.measure, exact_circuit)
 
-    job.status = JobStatus.RUNNING
     task_specification: Circuit | Program = exact_circuit
     if job.device.is_remote():
         program = exact_circuit.to_ir(IRType.OPENQASM)
         assert isinstance(program, Program)
         program.source = _EXACT_OBSERVABLE_MARKER + program.source
         task_specification = program
+    return _execute_exact_braket_observables(
+        job, task_specification, device, result_specs, reservation_arn=reservation_arn
+    )
+
+
+def _execute_exact_braket_observables(
+    job: Job,
+    task_specification: Circuit | Program,
+    device: BraketDevice,
+    result_specs: list[list[tuple[int, float]]],
+    inputs: dict[str, float] | None = None,
+    reservation_arn: str | None = None,
+) -> Result:
+    from braket.tasks import GateModelQuantumTaskResult
+
+    job.status = JobStatus.RUNNING
     with optional_reservation_arn(device, reservation_arn):
-        task = device.run(task_specification, shots=0, inputs=None)
+        task = device.run(task_specification, shots=0, inputs=inputs)
     job.id = task.id
     exact_result = task.result()
     assert isinstance(exact_result, GateModelQuantumTaskResult)
     return _extract_exact_braket_observables(exact_result, job, result_specs)
+
+
+def run_local_exact_braket_binding(
+    executions: Iterable[tuple[Job, Circuit, dict[str, float]]],
+) -> BatchResult:
+    """Execute each exact binding using a reusable OpenQASM program."""
+    from braket.circuits.circuit_helpers import validate_circuit_and_shots
+    from braket.circuits.serialization import IRType
+    from braket.ir.openqasm import Program
+
+    device = get_braket_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    prepared: dict[int, tuple[Program, list[list[tuple[int, float]]]]] = {}
+    results: list[Result] = []
+    for job, native, inputs in executions:
+        key = id(native)
+        if key not in prepared:
+            assert isinstance(job.measure, ExpectationMeasure)
+            circuit = native.copy()
+            result_specs = _prepare_exact_braket_observables(job.measure, circuit)
+            validate_circuit_and_shots(circuit, shots=0)
+            program = circuit.to_ir(IRType.OPENQASM)
+            assert isinstance(program, Program)
+            prepared[key] = (program, result_specs)
+        program, result_specs = prepared[key]
+        results.append(
+            _execute_exact_braket_observables(job, program, device, result_specs, inputs)
+        )
+    return BatchResult(results)
 
 
 def _uses_braket_pauli_grouping(measure: ExpectationMeasure) -> bool:
