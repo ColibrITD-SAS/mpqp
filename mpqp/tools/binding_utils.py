@@ -47,6 +47,7 @@ from mpqp.core.binding import (
     CircuitBinding,
 )
 from mpqp.core.circuit import QCircuit
+from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
 from mpqp.core.instruction.measurement.measure import Measure
 from mpqp.execution._execution_context import PreparedBindingExecutionGroup
 from mpqp.execution.devices import AvailableDevice, AWSDevice, IBMDevice
@@ -63,8 +64,11 @@ def create_binding_execution_circuit(
     The original measurements are removed, and a copy of the measurement
     selected by the binding is added. Copying it prevents MPQP from changing
     the original measurement when it fills in the targets for the current
-    circuit. Cached provider translations are also cleared so this execution
-    is translated from the prepared circuit.
+    circuit. In this function, an ``ExpectationMeasure`` is copied while its
+    observables are shared with the original measurement. This is safe because
+    the observables are not modified here, and it avoids duplicating large
+    observable matrices. Cached provider translations are also cleared so this
+    execution is translated from the prepared circuit.
 
     Args:
         circuit: Circuit selected for the execution.
@@ -80,7 +84,12 @@ def create_binding_execution_circuit(
     execution_circuit.transpiled_circuit = {}
     execution_circuit.transpiled_noise_model = None
     if measurement is not None:
-        execution_circuit.add(deepcopy(measurement))
+        shared_observables = {}
+        if isinstance(measurement, ExpectationMeasure):
+            shared_observables = {
+                id(observable): observable for observable in measurement.observables
+            }
+        execution_circuit.add(deepcopy(measurement, shared_observables))
     return execution_circuit
 
 

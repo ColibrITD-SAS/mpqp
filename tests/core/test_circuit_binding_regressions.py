@@ -169,6 +169,27 @@ def test_binding_measurement_with_empty_targets():
     assert binding.measurements[0].targets == []
 
 
+def test_binding_execution_circuit_reuses_observables():
+    from mpqp.tools.binding_utils import create_binding_execution_circuit
+
+    measurement = ExpectationMeasure(
+        Observable(np.diag([1, -1, -1, 1])),
+        targets=[0, 1],
+    )
+
+    execution_circuit = create_binding_execution_circuit(QCircuit(2), measurement)
+    execution_measurement = execution_circuit.measurements[0]
+
+    assert isinstance(execution_measurement, ExpectationMeasure)
+    original_observable = measurement.observables[0]
+    execution_observable = execution_measurement.observables[0]
+
+    assert execution_measurement is not measurement
+    assert execution_measurement.targets == measurement.targets
+    assert execution_measurement.targets is not measurement.targets
+    assert execution_observable is original_observable
+
+
 def test_product_rejects_measurement_too_wide_for_one_circuit():
     binding = CircuitBinding(
         [QCircuit(3), QCircuit(4)],
@@ -296,10 +317,11 @@ def test_zip_broadcast_execution_order_and_values(
 
 @pytest.mark.provider("qiskit")
 def test_mixed_register_ibm_pubs_validate_without_submission():
+    from qiskit.primitives.containers.estimator_pub import EstimatorPub
+
     from mpqp.execution.providers.ibm import (
         _normalize_estimator_pubs,  # pyright: ignore[reportPrivateUsage]
     )
-    from qiskit.primitives.containers.estimator_pub import EstimatorPub
 
     binding = CircuitBinding(
         [QCircuit([X(0)], nb_qubits=3), QCircuit([X(0)], nb_qubits=4)],
