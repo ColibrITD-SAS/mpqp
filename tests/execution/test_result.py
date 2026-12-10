@@ -93,7 +93,10 @@ def test_sample_counts_from_probabilities():
     job = Job(JobType.SAMPLE, circuit, IBMDevice.AER_SIMULATOR)
     result = Result(
         job,
-        [Sample(2, index=3, probability=0.9375), Sample(2, index=1, probability=0.0625)],
+        [
+            Sample(2, index=3, probability=0.9375),
+            Sample(2, index=1, probability=0.0625),
+        ],
         shots=8,
     )
 
