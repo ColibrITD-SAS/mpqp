@@ -103,6 +103,92 @@ The VQA execution cap applies locally. Remote submissions group executions by
 job type and shot count and are subject to provider-specific submission limits.
 See [IBM Quantum job limits](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits).
 
+## H-DES statevectors with Aer
+
+The Euler workload reproduces the quantum part of the H-DES
+`developer_handoff/scripts/profile_cmaes_cost.py` benchmark. Each candidate
+evaluates two exact statevectors from one Rx–CZ cascade layer, with the same
+13 seeded parameter vectors and field scales. The classical grid, projection,
+and cost computation are outside the timed region. A 256-candidate run cycles
+through the same vectors to exercise the submission cap and result retention.
+
+For the H-DES reference Jacobian cases, `--hdes-psr md` and `--hdes-psr cfd`
+evaluate the parameter-shift circuits for one field at its configured initial
+angles. Add the H-DES checkout to `PYTHONPATH` to use these options. The
+benchmark reuses the existing case builders and shift preparation, including
+the removal of inactive shifts. Use `--field F_0` or `--field F_1` to select a
+field. The number of points comes from the actual shifts for that field.
+
+Run each configuration sequentially in a fresh process with `psutil` installed.
+Set `OMP_NUM_THREADS=4` and `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+and `NUMBA_NUM_THREADS=1` before launching Python. For example:
+
+```bash
+python -m benchmarks.vqa_aer --euler --qubits 10 --points 13 --batch 128 --threads 4 --experiments 1 --repeat 7
+python -m benchmarks.vqa_aer --euler --qubits 12 --points 256 --batch 128 --threads 4 --experiments 4 --repeat 7
+python -m benchmarks.vqa_aer --euler --qubits 12 --points 256 --batch 128 --threads 4 --experiments 4 --repeat 7 --release
+python -m benchmarks.vqa_aer --hdes-psr md --field F_0 --batch 128 --threads 4 --experiments 1 --repeat 7
+python -m benchmarks.vqa_aer --hdes-psr cfd --field F_0 --batch 128 --threads 4 --experiments 4 --repeat 7
+```
+
+Compare `--experiments 1` and `--experiments 4` at the same thread budget.
+Use caps of 64, 128, 256 and 512 for the 256-candidate run. With `--release`,
+the caller evaluates one cap-sized block at a time and discards its results.
+This represents a caller that can consume results by block. The benchmark
+measures execution and result construction, so the cost of consumption is
+outside the timing.
+
+The reported peak RSS covers the process through the timed repetitions. End
+RSS is measured with the returned tuple still alive, or after the final block
+has been dropped with `--release`. State payload counts only the amplitude and
+probability arrays held by the caller, using 24 bytes per basis element. After
+timing, the benchmark checks every output against one-candidate evaluations at
+one Aer thread and prints the actual experiment and state-update allocations.
+
+Reference measurements used MPQP `75f55e37`, H-DES `a933170`, NumPy 2.5.4,
+Qiskit 2.3.1 and Aer 0.17.2 on Windows with an Intel i7-1365U. At 13 Euler
+candidates, all 26 executions fit under the cap. Two fresh processes per setting
+gave medians of 381–675 executions/s with one experiment and 412–456 with four
+at 10 qubits, and 336–555 versus 321–350 at 12 qubits. Reversing the run order
+changed which allocation was faster.
+
+For 256 Euler candidates, each cell gives median executions/s and peak RSS in MiB.
+
+| Local cap | Parallel experiments | Results | 10 qubits | 12 qubits |
+| ---: | ---: | --- | ---: | ---: |
+| 64 | 1 | Retained | 527 / 349 | 464 / 391 |
+| 64 | 4 | Retained | 425 / 354 | 378 / 396 |
+| 64 | 4 | Released per block | 455 / 335 | 368 / 342 |
+| 128 | 1 | Retained | 464 / 352 | 359 / 398 |
+| 128 | 4 | Retained | 450 / 358 | 392 / 404 |
+| 128 | 4 | Released per block | 501 / 341 | 428 / 360 |
+| 256 | 1 | Retained | 662 / 360 | 485 / 412 |
+| 256 | 4 | Retained | 535 / 367 | 406 / 419 |
+| 256 | 4 | Released per block | 505 / 357 | 472 / 389 |
+| 512 | 1 | Retained | 446 / 375 | 325 / 438 |
+| 512 | 4 | Retained | 616 / 388 | 452 / 442 |
+
+With all results retained, cap 128 lowered peak RSS by 23–41 MiB relative to
+one 512-execution submission. Releasing each block at cap 128 and four parallel
+experiments lowered peak RSS by a further 17 MiB at 10 qubits and 44 MiB at
+12 qubits. The corresponding live state payload fell from 12 to 3 MiB and
+from 48 to 12 MiB. Throughput varied across repetitions. These measurements
+support keeping the cap of 128 and the existing Aer defaults.
+
+Each reference PSR run for field `F_0` used 72 shifts. The cap of 64 split the
+submission into 64 and 8 executions. Caps of 128 and higher fit all 72 into one
+submission. Each cell gives median executions/s and peak RSS in MiB.
+
+| Local cap | Parallel experiments | md, 4 qubits | cfd, 6 qubits |
+| ---: | ---: | ---: | ---: |
+| 64 | 1 | 147 / 363 | 103 / 373 |
+| 64 | 4 | 140 / 366 | 103 / 377 |
+| 128 | 1 | 210 / 364 | 91 / 373 |
+| 128 | 4 | 138 / 368 | 78 / 376 |
+
+The live state payload for these PSR runs was below 0.12 MiB. At cap 128,
+one experiment had the higher median throughput in both cases.
+
 ## Full-width computational basis sampling with Aer
 
 Run each size in a fresh process with `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
