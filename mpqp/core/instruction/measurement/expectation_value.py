@@ -13,7 +13,7 @@ import numpy as np
 import numpy.typing as npt
 from typing_extensions import Never
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import SubstitutionParameters
 from mpqp.core.instruction.gates.gate import Gate
 from mpqp.core.instruction.gates.native_gates import SWAP
 from mpqp.core.instruction.measurement.measure import Measure
@@ -306,7 +306,7 @@ class Observable:
 
         return not np.any(self.matrix.dot(obs.matrix) - obs.matrix.dot(self.matrix))
 
-    def subs(self, values: BindingParameters) -> Observable:
+    def subs(self, values: SubstitutionParameters) -> Observable:
         """3M-TODO"""
         ...
 

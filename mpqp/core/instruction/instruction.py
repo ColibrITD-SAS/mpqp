@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from qiskit._accelerate.circuit import Parameter
 
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import SubstitutionParameters
 from mpqp.core.languages import Language
 from mpqp.tools.generics import SimpleClassReprABC, flatten
 
@@ -139,7 +139,7 @@ class Instruction(SimpleClassReprABC):
             else set(self.targets)
         )
 
-    def subs(self, values: BindingParameters) -> Instruction:
+    def subs(self, values: SubstitutionParameters) -> Instruction:
         r"""Substitutes the parameters of the instruction with complex values.
         Optionally, also removes all symbolic variables such as `\pi` (needed for
         circuit execution, for example).

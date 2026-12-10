@@ -1,18 +1,37 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from numbers import Complex
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from sympy import Expr
+    from sympy import Expr, Symbol
 
 import numpy as np
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import SubstitutionParameters
 from mpqp.tools.display import clean_matrix, one_lined_repr
 from mpqp.tools.generics import Matrix
 from mpqp.tools.maths import is_power_of_two, is_unitary, matrix_eq
+
+
+def _fresh_rename_targets(values: object) -> set[Symbol]:
+    from sympy import Symbol
+
+    if not isinstance(values, Mapping):
+        return set()
+    renames = {
+        old: new
+        for old, new in values.items()
+        if isinstance(old, Symbol)
+        and isinstance(new, Symbol)
+        and old.assumptions0 == new.assumptions0
+    }
+    targets = set(renames.values())
+    if len(targets) == len(values) and targets.isdisjoint(renames):
+        return targets
+    return set()
 
 
 class GateDefinition(ABC):
@@ -53,7 +72,7 @@ class GateDefinition(ABC):
     @abstractmethod
     def subs(
         self,
-        values: BindingParameters,
+        values: SubstitutionParameters,
     ) -> GateDefinition:
         pass
 
@@ -186,35 +205,33 @@ class UnitaryMatrix(GateDefinition):
 
     def subs(
         self,
-        values: BindingParameters,
-    ):
-        """Substitute some symbolic variables in the definition by complex values.
+        values: SubstitutionParameters,
+    ) -> UnitaryMatrix:
+        """Substitute symbolic variables in the matrix definition.
 
         Args:
-            values: Mapping between the symbolic variables and their complex
-                attributions.
+            values: Numeric or symbolic replacements.
         """
         from sympy import Expr
 
-        def mapping(val: Expr | Complex) -> Expr | Complex:
-            def caster(v: Expr | Complex) -> Expr | Complex:
-                # problem between pyright and abstract numeric types ?
-                # "complex" cannot be assigned to return type "Complex"
-                return (
-                    complex(v) if isinstance(v, Expr) and v.is_constant() else v
-                )  # pyright: ignore[reportReturnType]
+        rename_targets = _fresh_rename_targets(values)
 
-            # the types in sympy are relatively badly handled
-            # Argument of type "Unknown | Basic | Expr" cannot be assigned to parameter "v" of type "Expr | Complex"
-            return (
-                caster(
-                    val.subs(
-                        values  # pyright: ignore[reportArgumentType, reportCallIssue]
-                    )
-                )
-                if isinstance(val, Expr)
-                else val
+        def mapping(val: Expr | Complex) -> Expr | Complex | complex:
+            if not isinstance(val, Expr):
+                return val
+            result = val.subs(
+                values  # pyright: ignore[reportArgumentType, reportCallIssue]
             )
+            if not isinstance(result, Expr):
+                return result
+            # Fresh renames can keep symbolic entries without simplifying them.
+            if (
+                rename_targets
+                and rename_targets.isdisjoint(val.free_symbols)
+                and result.free_symbols
+            ):
+                return result
+            return complex(result) if result.is_constant() else result
 
         matrix = self.to_matrix()
         otype = (

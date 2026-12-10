@@ -48,7 +48,7 @@ from warnings import warn
 import numpy as np
 import numpy.typing as npt
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import BindingParameters, SubstitutionParameters
 from mpqp.core.instruction import Instruction
 from mpqp.core.instruction.barrier import Barrier
 from mpqp.core.instruction.breakpoint import Breakpoint
@@ -2245,16 +2245,11 @@ class QCircuit:
         """
         return len(self.noises) > 0
 
-    def subs(self, values: BindingParameters) -> QCircuit:
-        r"""Substitute the parameters of the circuit with values for each of the
-        specified parameters. Optionally also remove all symbolic variables such
-        as `\pi` (needed for example for circuit execution).
-
-        Since we use ``sympy`` for the gate parameters, the ``values`` can in fact be
-        anything the ``subs`` method from ``sympy`` would accept.
+    def subs(self, values: SubstitutionParameters) -> QCircuit:
+        """Return a circuit with substituted parameters using SymPy.
 
         Args:
-            values: Mapping between the variables and the replacing values.
+            values: Numeric or symbolic replacements keyed by expressions or names.
 
         Returns:
             The circuit with the replaced parameters.

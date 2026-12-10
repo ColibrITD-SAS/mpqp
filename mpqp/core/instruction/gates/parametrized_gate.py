@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from sympy import Expr
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import SubstitutionParameters
 from mpqp.core.instruction.gates.gate import Gate
 from mpqp.core.instruction.gates.gate_definition import GateDefinition
 
@@ -60,7 +60,7 @@ class ParametrizedGate(Gate, ABC):
             if isinstance(param, Expr):
                 self.symbols.extend(param.free_symbols)
 
-    def subs(self, values: BindingParameters) -> ParametrizedGate:
+    def subs(self, values: SubstitutionParameters) -> ParametrizedGate:
         from sympy import Expr
 
         concrete_gate = deepcopy(self)

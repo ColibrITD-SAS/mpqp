@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from mpqp.core.circuit import QCircuit
     from sympy import Basic
 
-from mpqp.core._types import BindingParameters
+from mpqp.core._types import SubstitutionParameters
 from mpqp.core.instruction.gates.gate import Gate
 from mpqp.core.instruction.gates.gate_definition import UnitaryMatrix
 from mpqp.core.languages import Language
@@ -249,7 +249,7 @@ class CustomGate(Gate):
 
         return quantum_shannon_decomposition(self.matrix, self.targets)
 
-    def subs(self, values: BindingParameters) -> CustomGate:
+    def subs(self, values: SubstitutionParameters) -> CustomGate:
         res = copy(self)
         res.definition = res.definition.subs(values)
         return res
