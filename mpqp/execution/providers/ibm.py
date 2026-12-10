@@ -63,10 +63,10 @@ class _IBMEstimatorBinding:
 
 @dataclass(frozen=True)
 class _IBMSamplerBinding:
-    """One scalar Sampler PUB and result context per resolved execution."""
+    """Sampler PUBs and their ordered execution contexts."""
 
     pubs: list["SamplerPubLike"]
-    contexts: list[list[Job]]
+    contexts: list[list[ExecutionContext]]
     shots: int
 
 
@@ -136,44 +136,51 @@ def _prepare_ibm_binding(job: Job) -> _IBMEstimatorBinding | _IBMSamplerBinding:
         )
     if job.job_type == JobType.SAMPLE:
         from qiskit import QuantumCircuit
+        from qiskit.primitives.containers.bindings_array import BindingsArray
         from qiskit.primitives.containers.sampler_pub import SamplerPub
 
-        sampler_pubs: list[SamplerPubLike] = []
-        sampler_contexts: list[list[Job]] = []
-        prepared: dict[tuple[int, ObjectKey], QuantumCircuit] = {}
+        groups: dict[
+            tuple[int, ObjectKey],
+            tuple[QuantumCircuit, list[list[float]], list[ExecutionContext]],
+        ] = {}
         snapshot = Snapshot()
-        for (
-            circuit,
-            values,
-            measure,
-        ) in job._get_binding_executions():  # pyright: ignore[reportPrivateUsage]
+        for index, (circuit, values, measure) in enumerate(
+            job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+        ):
             if not isinstance(measure, BasisMeasure):
                 raise TypeError("IBM sample bindings require a BasisMeasure.")
             executable = circuit.without_measurements()
             executable.add(deepcopy(measure))
             key = (id(circuit), snapshot(measure))
-            if key not in prepared:
+            if key not in groups:
                 compiled = executable.transpiled_for_device(job.device)
                 assert isinstance(compiled, QuantumCircuit)
-                prepared[key] = compiled
-            compiled = prepared[key]
+                groups[key] = (compiled, [], [])
+            compiled, rows, contexts = groups[key]
             parameters = {str(key): value for key, value in (values or {}).items()}
             missing = {p.name for p in compiled.parameters} - parameters.keys()
             if missing:
                 raise ValueError(f"Missing IBM sample parameters: {sorted(missing)}")
-            parameter_values = {}
+            row = []
             for parameter in compiled.parameters:
                 value = parameters[parameter.name]
                 if not isinstance(value, Real):
                     raise ValueError("IBM sample parameters must be real numbers.")
-                parameter_values[parameter] = float(value)
-            pub = SamplerPub.coerce(
-                (compiled, parameter_values),
-                shots=job.circuit.shots,
-            )
-            sampler_pubs.append(cast("SamplerPubLike", pub))
+                row.append(float(value))
+            rows.append(row)
             context = Job(JobType.SAMPLE, executable, job.device, mode=job.mode)
-            sampler_contexts.append([context])
+            contexts.append(ExecutionContext(context, index))
+
+        sampler_pubs: list[SamplerPubLike] = []
+        sampler_contexts: list[list[ExecutionContext]] = []
+        for compiled, rows, contexts in groups.values():
+            parameters = tuple(compiled.parameters)
+            bindings = BindingsArray(
+                {parameters: rows} if parameters else None, shape=(len(rows),)
+            )
+            pub = SamplerPub(compiled, bindings, shots=job.circuit.shots)
+            sampler_pubs.append(cast("SamplerPubLike", pub))
+            sampler_contexts.append(contexts)
         return _IBMSamplerBinding(sampler_pubs, sampler_contexts, job.circuit.shots)
     from mpqp.translation.qiskit import circuitbinding_to_pubs
 
@@ -197,21 +204,32 @@ def _extract_ibm_binding_results(
     device: IBMDevice,
 ) -> BatchResult:
     """Restore one MPQP result for every execution in a submitted binding."""
-    from qiskit.primitives import PubResult
+    from qiskit.primitives import PubResult, SamplerPubResult
     from qiskit.primitives.containers import DataBin
 
-    results: list[Result] = []
+    indexed_results: list[tuple[int, Result]] = []
     if isinstance(binding, _IBMSamplerBinding):
         if len(estimator_result) != len(binding.contexts):
             raise ValueError("IBM Sampler result count does not match the binding.")
         for provider_result, contexts in zip(estimator_result, binding.contexts):
-            extracted = extract_result(provider_result, contexts[0], device)
-            if not isinstance(extracted, Result):
-                raise TypeError("A scalar Sampler PUB must return one Result.")
-            results.append(extracted)
-        return BatchResult(results)
+            data = provider_result.data
+            if data.shape != (len(contexts),):
+                raise ValueError(
+                    "IBM Sampler PUB result shape does not match the binding."
+                )
+            for row, context in enumerate(contexts):
+                sliced = SamplerPubResult(
+                    DataBin(**{name: field[row] for name, field in data.items()}),
+                    metadata=provider_result.metadata,
+                )
+                extracted = extract_result(sliced, context.job, device)
+                if not isinstance(extracted, Result):
+                    raise TypeError("An IBM Sampler PUB row must return one Result.")
+                indexed_results.append((context.index, extracted))
+        return BatchResult(
+            [result for _, result in sorted(indexed_results, key=lambda item: item[0])]
+        )
 
-    indexed_results: list[tuple[int, Result]] = []
     for pub_index, contexts in enumerate(binding.contexts):
         offset = 0
         provider_result = estimator_result[pub_index]

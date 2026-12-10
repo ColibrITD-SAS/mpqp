@@ -158,15 +158,17 @@ def test_remote_sample_binding(
 ) -> None:
     import qiskit_ibm_runtime
     from qiskit.primitives import StatevectorSampler
+    from qiskit.primitives.containers.sampler_pub import SamplerPub
 
     import mpqp.execution.connection.ibm_connection as connection
 
     theta = Symbol("theta")
-    circuit = QCircuit([X(0), Ry(theta, 2)])
+    phase = Symbol("phase")
+    circuit = QCircuit([X(0), Ry(theta, 2), P(phase, 2)])
     measure = BasisMeasure([2, 0], shots=32)
     binding = CircuitBinding(
         circuit,
-        values=[{theta: 0.0}, {"theta": np.pi}],
+        values=[{theta: 0.0, phase: 0.1}, {"theta": np.pi, "phase": 0.2}],
         measurements=[measure, measure] if binding_mode == BindingMode.ZIP else measure,
         mode=binding_mode,
     )
@@ -204,7 +206,14 @@ def test_remote_sample_binding(
     result = run(binding, IBMDevice.IBM_FEZ, mode=mode)
     assert len(submitted) == 1
     assert len(translations) == 1
-    assert submitted[0][1] == 32
+    [(pubs, shots)] = submitted
+    [payload] = pubs
+    pub = SamplerPub.coerce(payload)
+    assert pub.shape == (2,)
+    assert pub.shots == shots == 32
+    np.testing.assert_allclose(
+        pub.parameter_values.as_array(), [[0.1, 0], [0.2, np.pi]]
+    )
     assert len(result.results) == 2
     assert [r.counts for r in result.results] == [
         [0, 32, 0, 0],
@@ -212,7 +221,7 @@ def test_remote_sample_binding(
     ]
     assert all(r.shots == 32 for r in result.results)
     assert all(s.nb_qubits == 2 for r in result.results for s in r.samples)
-    assert circuit.variables() == {theta}
+    assert circuit.variables() == {theta, phase}
     assert circuit.measurements == []
     assert circuit.transpiled_circuit == {}
 
@@ -224,6 +233,50 @@ def test_sample_binding_requires_all_parameters() -> None:
     )
     with pytest.raises(ValueError, match="Missing IBM sample parameters"):
         ibm._prepare_ibm_binding(Job(JobType.SAMPLE, binding, IBMDevice.AER_SIMULATOR))
+
+
+def test_vectorized_remote_sample_binding_on_fake_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit_ibm_runtime.fake_provider import FakeManilaV2
+
+    import mpqp.execution.connection.ibm_connection as connection
+
+    backend = FakeManilaV2()
+    monkeypatch.setattr(connection, "get_backend", lambda *_: backend)
+    monkeypatch.setattr(ibm, "get_backend", lambda *_: backend)
+
+    theta = Symbol("theta")
+    variable = QCircuit([Ry(theta, 0)])
+    fixed = QCircuit([X(1)])
+    measure = BasisMeasure(shots=1024)
+    binding = CircuitBinding(
+        [variable, fixed, variable, fixed, variable],
+        values=[{theta: 0}, {}, {theta: np.pi}, {}, {"theta": 0}],
+        measurements=measure,
+        mode=BindingMode.ZIP,
+    )
+    result = run(binding, IBMDevice.IBM_FEZ)
+
+    assert [item.input_circuit is variable for item in result] == [
+        True,
+        False,
+        True,
+        False,
+        True,
+    ]
+    assert all(item.shots == 1024 for item in result)
+    assert [int(np.argmax(item.counts)) for item in result] == [0, 1, 1, 1, 0]
+    assert [len(item.counts) for item in result] == [2, 4, 2, 4, 2]
+    first = result[0].job.measure
+    repeated = result[2].job.measure
+    assert isinstance(first, BasisMeasure)
+    assert isinstance(repeated, BasisMeasure)
+    first.targets.clear()
+    assert repeated.targets == [0]
+    assert measure.targets == []
+    assert measure.c_targets is None
+    assert variable.measurements == fixed.measurements == []
 
 
 def test_remote_binding_rejects_statevector() -> None:
@@ -263,8 +316,10 @@ def test_sample_binding_rejects_zero_shots() -> None:
 
 
 @pytest.mark.parametrize("difference", ["none", "targets", "basis", "c_targets"])
-def test_sampler_cache_distinguishes_measurement_semantics(difference: str) -> None:
+def test_sampler_groups_compatible_measurements(difference: str) -> None:
     from copy import deepcopy
+
+    from qiskit.primitives.containers.sampler_pub import SamplerPub
 
     from mpqp import HadamardBasis
 
@@ -285,8 +340,7 @@ def test_sampler_cache_distinguishes_measurement_semantics(difference: str) -> N
         Job(JobType.SAMPLE, binding, IBMDevice.AER_SIMULATOR)
     )
     assert isinstance(prepared, ibm._IBMSamplerBinding)
-    pubs = prepared.pubs
-    from qiskit.primitives.containers.sampler_pub import SamplerPub
-
-    left, right = (SamplerPub.coerce(pub) for pub in pubs)
-    assert (left.circuit is right.circuit) == (difference == "none")
+    pubs = [SamplerPub.coerce(pub) for pub in prepared.pubs]
+    shapes = [pub.shape for pub in pubs]
+    assert shapes == ([(2,)] if difference == "none" else [(1,), (1,)])
+    assert all(pub.parameter_values.num_parameters == 0 for pub in pubs)
