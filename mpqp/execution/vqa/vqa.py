@@ -38,6 +38,7 @@ from mpqp.execution.vqa.optimizer import (
     OptimizerOptions,
     run_optimizer,
 )
+from mpqp.noise import NoiseModel
 
 OptimizerCallable = Callable[
     [OptimizableFunc, OptimizerInput, dict[str, object]], tuple[float, OptimizerInput]
@@ -70,6 +71,7 @@ class _PreparedCircuit:
     circuit: QCircuit
     base_values: dict[str, float]
     measurement: Optional[Measure]
+    noises: list[NoiseModel] | None
 
 
 @dataclass
@@ -126,7 +128,7 @@ class VQAModule:
     """Prepare parametric circuits once and execute ZIP bindings.
 
     Args:
-        circuits: Circuits or binding whose measurements define the results.
+        circuits: Circuits or binding providing the measurements and noise models.
         device: Device used to prepare and execute the circuits.
         parameters: Vector order, including any classical parameters. Defaults
             to circuit symbols sorted with SymPy's deterministic ordering.
@@ -165,8 +167,11 @@ class VQAModule:
         batch_cost_function: Optional[BatchCostFunction] = None,
     ) -> None:
         binding_execution: list[BindingExecution] = []
+        shared_noises = None
         if isinstance(circuits, CircuitBinding):
-            binding_execution = deepcopy(circuits).unroll()
+            owned_binding = deepcopy(circuits)
+            binding_execution = owned_binding.unroll()
+            shared_noises = owned_binding.noises
         else:
             source = [circuits] if isinstance(circuits, QCircuit) else list(circuits)
             stripped: dict[int, QCircuit] = {}
@@ -187,14 +192,23 @@ class VQAModule:
                 )
         if len(binding_execution) == 0:
             raise ValueError("At least one circuit is required.")
+        bare_circuits: dict[int, QCircuit] = {}
+        for circuit, _, _ in binding_execution:
+            if id(circuit) not in bare_circuits:
+                bare_circuits[id(circuit)] = (
+                    circuit.without_noises(deep_copy=False)
+                    if circuit.noises
+                    else circuit
+                )
         self._prepared = tuple(
             _PreparedCircuit(
-                circuit=circuit,
+                circuit=bare_circuits[id(circuit)],
                 base_values={
                     str(key): _real_parameter_value(value)
                     for key, value in (values or {}).items()
                 },
                 measurement=measurement,
+                noises=shared_noises or circuit.noises or None,
             )
             for circuit, values, measurement in binding_execution
         )
@@ -372,11 +386,11 @@ class VQAModule:
         shots: Optional[int],
         circuit_limit: Optional[int],
     ) -> Iterator[tuple[list[int], CircuitBinding]]:
-        """Prepare ZIP bindings with compatible job types and shot counts."""
+        """Prepare ZIP bindings with compatible jobs, shots and noise models."""
         names = tuple(map(str, self.variables))
         optimized_names = set(names)
         values = [dict(zip(names, map(float, point))) for point in parameter_vectors]
-        grouped: dict[tuple[JobType, Optional[int]], list[int]] = {}
+        grouped: dict[tuple[JobType, Optional[int], int | None], list[int]] = {}
         for circuit_index, prepared in enumerate(self._prepared):
             measurement = prepared.measurement
             effective_shots = (
@@ -397,13 +411,17 @@ class VQAModule:
                 raise TypeError(
                     f"Unsupported VQA measurement: {type(measurement).__name__}."
                 )
-            grouped.setdefault((job_type, effective_shots), []).append(circuit_index)
+            noisy_circuit = id(prepared.circuit) if prepared.noises else None
+            grouped.setdefault((job_type, effective_shots, noisy_circuit), []).append(
+                circuit_index
+            )
 
-        for (_, effective_shots), group in grouped.items():
+        for (_, effective_shots, _), group in grouped.items():
             indices = iter(group)
             while subset := list(islice(indices, circuit_limit)):
                 memo: dict[int, Any] = {}
                 sweeps: list[CircuitBinding] = []
+                noises = deepcopy(self._prepared[subset[0]].noises)
                 for circuit_index in subset:
                     prepared = self._prepared[circuit_index]
                     measurement = (
@@ -424,12 +442,13 @@ class VQAModule:
                             values=[fixed_values | point for point in values],
                             measurements=measurement,
                             mode=BindingMode.ZIP,
+                            noises=noises if len(subset) == 1 else None,
                         )
                     )
                 binding = (
                     sweeps[0]
                     if len(sweeps) == 1
-                    else CircuitBinding(sweeps, mode=BindingMode.ZIP)
+                    else CircuitBinding(sweeps, mode=BindingMode.ZIP, noises=noises)
                 )
                 yield subset, binding
 

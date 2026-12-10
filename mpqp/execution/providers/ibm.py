@@ -27,7 +27,7 @@ from mpqp.execution.devices import AZUREDevice, IBMDevice
 from mpqp.execution.job import ExecutionMode, Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import BatchResult, Result, Sample, StateVector
-from mpqp.noise import DimensionalNoiseModel
+from mpqp.noise import DimensionalNoiseModel, NoiseModel
 from mpqp.tools.errors import (
     DeviceJobIncompatibleError,
     IBMRemoteExecutionError,
@@ -707,6 +707,7 @@ def check_job_compatibility(job: Job):
 def generate_qiskit_noise_model(
     circuit: QCircuit,
     multiple_noise_warning: bool = True,
+    noises: list[NoiseModel] | None = None,
 ) -> tuple["Qiskit_NoiseModel", QCircuit]:
     """Generate a ``qiskit`` noise model packing all the
     :class:`~mpqp.noise.noise_model.NoiseModel` attached to the given QCircuit.
@@ -719,6 +720,7 @@ def generate_qiskit_noise_model(
         circuit: Circuit containing the noise models to pack.
         multiple_noise_warning: Boolean to enable/disable warnings about
             multiple noise on the same gate. Default True, warnings will be raised.
+        noises: Additional noise models to apply to the circuit copy.
 
     Returns:
         A ``qiskit`` noise model combining the provided noise models and the
@@ -731,6 +733,8 @@ def generate_qiskit_noise_model(
     noise_model = Qiskit_NoiseModel()
 
     modified_circuit = deepcopy(circuit)
+    if noises:
+        modified_circuit.add(deepcopy(noises))
 
     used_qubits = set().union(
         *(

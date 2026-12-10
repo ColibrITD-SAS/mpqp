@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Union, cast
 
 from mpqp.core.circuit import QCircuit
-from mpqp.core.instruction.gates.native_gates import NativeGate
 from mpqp.core.instruction.measurement.pauli_string import PauliString
 from mpqp.tools.errors import DeviceJobIncompatibleError
 
@@ -45,6 +44,7 @@ def apply_noise_to_cirq_circuit(
     """
     from cirq.circuits.circuit import Circuit as CirqCircuit
     from cirq.circuits.moment import Moment
+    from cirq.ops.common_gates import Rx, Ry, Rz, rx, ry, rz
     from cirq.ops.identity import IdentityGate
     from cirq.ops.measurement_gate import MeasurementGate
     from cirq.ops.raw_types import Gate, Operation
@@ -54,12 +54,15 @@ def apply_noise_to_cirq_circuit(
     qubits = sorted(cirq_circuit.all_qubits())
     noisy_moments = []
 
-    allowed_gates: dict[NoiseModel, set[type[NativeGate]]] = {}
+    rotation_types = {rx: Rx, ry: Ry, rz: Rz}
+    allowed_gates: dict[NoiseModel, set[type[Gate]]] = {}
     for noise in noises:
-        gates: set[type[NativeGate]] = set()
+        gates: set[type[Gate]] = set()
         for gate in noise.gates:
             cirq_gate = gate.cirq_gate
-            gate_cls = type(cirq_gate) if not isinstance(cirq_gate, type) else cirq_gate
+            gate_cls = rotation_types.get(cirq_gate)
+            if gate_cls is None:
+                gate_cls = cirq_gate if isinstance(cirq_gate, type) else type(cirq_gate)
             gates.add(gate_cls)
         allowed_gates[noise] = gates
     converted_noises: dict[NoiseModel, Gate] = (

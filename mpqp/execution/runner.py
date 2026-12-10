@@ -673,7 +673,7 @@ def _run_circuit_binding(
         results: list[Result] = []
         for circuit, values, measurement in plan.executions:
             executable = circuit.without_measurements()
-            if isinstance(device, AWSDevice) and circuit_binding.noises:
+            if isinstance(device, (AWSDevice, GOOGLEDevice)) and circuit_binding.noises:
                 executable.add(deepcopy(circuit_binding.noises))
             if measurement is not None:
                 executable.add(deepcopy(measurement))

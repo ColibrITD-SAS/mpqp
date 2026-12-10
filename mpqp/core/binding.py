@@ -122,7 +122,7 @@ class CircuitBinding:
             observables and bases, may remain shared.
         mode: Rule used to combine circuits, values and measurements.
         noises: Noise models shared by every circuit in the binding.
-            Due to provider limitations, all circuits must share the same noise model.
+            When omitted, noise from a nested binding applies to the whole binding.
         shots: Number of shots shared by every execution. When omitted, it is
             inferred from the measurements when possible. Zero shots requests
             a state vector for basis measurements and exact expectation values

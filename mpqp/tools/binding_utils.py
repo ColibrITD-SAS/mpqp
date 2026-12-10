@@ -158,15 +158,18 @@ def prepare_binding_execution_groups(
 
 def __translate_binding_circuits(
     cb: CircuitBinding,
+    circuits: list[QCircuit | CircuitBinding],
     device: AvailableDevice,
-    result: dict[int, Any] = {},
+    result: dict[int, Any],
     skip_pre_measure: bool = False,
     backend_sim: Optional["AerSimulator"] = None,
 ):
     """Recursively translate each circuit in ``cb`` and store its translation in ``result``."""
-    for circuit in cb.circuits:
+    for circuit in circuits:
         if isinstance(circuit, CircuitBinding):
-            __translate_binding_circuits(circuit, device, result)
+            __translate_binding_circuits(
+                cb, circuit.circuits, device, result, skip_pre_measure, backend_sim
+            )
         else:
             if id(circuit) not in result:
                 if isinstance(device, AWSDevice):
@@ -185,10 +188,9 @@ def __translate_binding_circuits(
                             generate_qiskit_noise_model,
                         )
 
-                        original_noises = circuit.noises
-                        circuit.noises = cb.noises if cb.noises is not None else []
-                        nm, modified_circuit = generate_qiskit_noise_model(circuit)
-                        circuit.noises = original_noises
+                        nm, modified_circuit = generate_qiskit_noise_model(
+                            circuit, noises=cb.noises
+                        )
                         if cb.transpiled_noise_model is None:
                             cb.transpiled_noise_model = (  # pyright: ignore[reportAttributeAccessIssue]
                                 nm
@@ -246,7 +248,9 @@ def translate_binding_circuits(
         A dictionary mapping each original circuit's :func:`id` to its provider
         translation.
     """
-    return __translate_binding_circuits(cb, device, {}, skip_pre_measure, backend_sim)
+    return __translate_binding_circuits(
+        cb, cb.circuits, device, {}, skip_pre_measure, backend_sim
+    )
 
 
 def translate_binding_measurements(
