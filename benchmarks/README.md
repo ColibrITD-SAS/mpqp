@@ -63,6 +63,46 @@ pytest-benchmark compare --histogram=.benchmarks/reports/benchmark-histogram
 The standard `python -m pytest` command continues to run only the functional tests
 in `tests/`.
 
+## Local VQA sampling with Aer
+
+Run each configuration in a fresh process. The benchmark reports median sampling
+throughput (including MPQP result construction) and peak process resident memory
+(including imports and the retained results). Windows requires `psutil`.
+
+```bash
+python -m benchmarks.vqa_aer --points 2048 --batch 128
+python -m benchmarks.vqa_aer --points 128 --qubits 18 --layers 8 --batch 128 --threads 4 --experiments 1
+python -m benchmarks.vqa_aer --points 128 --qubits 18 --layers 8 --batch 128 --threads 4 --experiments 4
+```
+
+Keep a fixed Aer thread budget when comparing parallel experiments with parallel
+state updates. The benchmark sets `max_parallel_shots=1` and uses one MPQP caller.
+When running concurrent callers, share the CPU budget across them and account for
+any BLAS threads. Aer experiment and shot parallelism are mutually exclusive.
+See the [AerSimulator options](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.AerSimulator.html).
+
+Reference measurements on Windows with Aer 0.17.2 and an Intel i7-1365U used
+four Aer threads and one BLAS thread. With 2,048 points on a four-qubit circuit,
+the local cap of 128 reduced peak resident memory by 61–82 MiB across two
+comparisons with a single batch. Throughput fell by 18–27% in those comparisons.
+
+| Local cap | Peak resident memory (MiB) | Executions/s |
+| ---: | ---: | ---: |
+| 32 | 342 | 873 |
+| 128 | 346–348 | 762–926 |
+| 256 | 350 | 890 |
+| 2,048 | 407–430 | 926–1,261 |
+
+At 18 qubits with a cap of 128, one experiment using four threads reached
+105 executions/s and 360 MiB. Four parallel experiments using one thread each
+reached 128 executions/s and 362 MiB. Repeat the comparison on the target workload
+before changing Aer defaults. The benchmark samples one qubit, keeping the
+measurement basis small as circuit width increases.
+
+The VQA execution cap applies locally. Remote submissions group executions by
+job type and shot count and are subject to provider-specific submission limits.
+See [IBM Quantum job limits](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits).
+
 ## GitHub Actions workflow
 
 The `.github/workflows/benchmarks.yml` workflow can run:

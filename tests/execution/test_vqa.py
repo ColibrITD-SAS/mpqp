@@ -21,7 +21,7 @@ from mpqp import (
 from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import ExecutionMode
 from mpqp.execution.providers.providers_params import QiskitParams
-from mpqp.execution.result import Result
+from mpqp.execution.result import BatchResult, Result
 from mpqp.execution.vqa.optimizer import (
     OptimizableFunc,
     OptimizerInput,
@@ -299,7 +299,10 @@ def test_cost_batch_applies_custom_post_processing_in_order() -> None:
     )
 
 
-def test_population_cost_receives_vectors_and_results_in_public_order() -> None:
+def test_population_cost_receives_vectors_and_results_in_public_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 4)
     vectors = [[2.0, 0.4], [0.5, -0.7], [1.0, 0.2]]
     calls = []
 
@@ -602,3 +605,61 @@ def test_mixed_shot_counts_preserve_point_and_circuit_order() -> None:
     assert [r.counts for r in results[1]] == [[0, 10], [0, 20], [0, 10]]
     assert [r.shots for r in vqa.evaluate([0], shots=30)] == [30, 30, 30]
     assert [c.measurements[0].shots for c in circuits] == [10, 20, 10]
+
+
+@pytest.mark.parametrize(
+    "device, limit, batch_sizes",
+    [
+        (DEVICE, 2, [2, 1, 1] * 3),
+        (DEVICE, 8, [6, 2, 3, 1]),
+        (IBMDevice.IBM_FEZ, 2, [9, 3]),
+    ],
+)
+def test_batch_sizes_and_result_error_order(
+    monkeypatch: pytest.MonkeyPatch,
+    device: IBMDevice,
+    limit: int,
+    batch_sizes: list[int],
+) -> None:
+    from importlib import import_module
+
+    module = import_module("mpqp.execution.vqa.vqa")
+    original = module.run
+    sizes: list[int] = []
+
+    def inspected(
+        binding: CircuitBinding, target: AvailableDevice, **kwargs: Any
+    ) -> BatchResult:
+        assert target is device
+        batch: BatchResult = original(binding, DEVICE, **kwargs)
+        sizes.append(len(batch))
+        for result in batch:
+            executable = result.job.circuit
+            assert isinstance(executable, QCircuit) and executable.label is not None
+            assert result.job.values is not None
+            (angle,) = result.job.values.values()
+            assert isinstance(angle, float)
+            result.error = int(executable.label) + angle
+        return batch
+
+    monkeypatch.setattr(module, "_LOCAL_BATCH_EXECUTIONS", limit)
+    monkeypatch.setattr(module, "run", inspected)
+    shots = (10, 20, 10, 10)
+    vqa = VQAModule(
+        [
+            QCircuit([Ry(theta, 0), BasisMeasure(shots=shots)], label=str(index))
+            for index, shots in enumerate(shots)
+        ],
+        DEVICE,
+    )
+    vqa.backend = device
+    angles = [0.0, np.pi, 2 * np.pi]
+    results = vqa.evaluate_batch([[angle] for angle in angles])
+    assert sizes == batch_sizes
+    assert [[result.shots for result in point] for point in results] == [
+        list(shots)
+    ] * 3
+    for point, angle in zip(results, angles):
+        assert [result.error for result in point] == [i + angle for i in range(4)]
+        expected = [[0, s] if angle == np.pi else [s, 0] for s in shots]
+        assert [result.counts for result in point] == expected

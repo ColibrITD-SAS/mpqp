@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
+from itertools import islice
 from numbers import Complex, Real
-from typing import Any, Callable, Optional, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -27,7 +28,7 @@ from mpqp.execution.devices import (
     AvailableDevice,
 )
 from mpqp.execution.job import ExecutionMode, JobType
-from mpqp.execution.providers.providers_params import ProviderParams
+from mpqp.execution.providers.providers_params import ProviderParams, QiskitParams
 from mpqp.execution.result import Result
 from mpqp.execution.runner import run
 from mpqp.execution.vqa.optimizer import (
@@ -51,6 +52,8 @@ BatchCostFunction = Callable[
 ResidualFunction = Callable[
     [npt.NDArray[np.float64], Sequence[Result]], npt.NDArray[np.float64]
 ]
+
+_LOCAL_BATCH_EXECUTIONS = 128
 
 
 def _real_parameter_value(value: Complex | float) -> float:
@@ -275,38 +278,105 @@ class VQAModule:
         mode: Optional[ExecutionMode] = ExecutionMode.BATCH,
         provider_params: Optional[ProviderParams] = None,
     ) -> tuple[tuple[Result, ...], ...]:
-        """Evaluate several parameter vectors in one provider batch when possible.
+        """Evaluate several parameter vectors using compatible provider batches.
 
         Executions are ordered first by parameter vector, then by the original
-        circuit/binding order. Different job types or shot counts require separate
-        ZIP bindings; results are reassembled in their original order.
+        circuit order. Local batches are bounded and validate vectors as each
+        batch is prepared. Remote submissions group executions by job type and
+        shot count. The returned tuple holds all results.
         """
-        return self._evaluate_batch(
-            [self._parameters(parameters) for parameters in parameter_batch],
-            shots,
-            mode,
-            provider_params,
+        return tuple(
+            results
+            for _, results in self._evaluate_batches(
+                (self._parameters(parameters) for parameters in parameter_batch),
+                shots,
+                mode,
+                provider_params,
+            )
         )
 
-    def _evaluate_batch(
+    def _evaluate_batches(
         self,
-        parameter_vectors: Sequence[npt.NDArray[np.float64]],
+        parameter_vectors: Iterable[npt.NDArray[np.float64]],
         shots: Optional[int],
         mode: Optional[ExecutionMode],
         provider_params: Optional[ProviderParams],
-    ) -> tuple[tuple[Result, ...], ...]:
+    ) -> Iterator[tuple[npt.NDArray[np.float64], tuple[Result, ...]]]:
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
-        if not parameter_vectors:
+        if provider_params is None:
+            provider_params = self.provider_params
+        remote = self.backend.is_remote() or (
+            isinstance(provider_params, QiskitParams)
+            and provider_params.qctrl_function is not None
+        )
+        vectors = iter(parameter_vectors)
+        point_limit = (
+            None if remote else max(1, _LOCAL_BATCH_EXECUTIONS // len(self._prepared))
+        )
+        points = list(islice(vectors, point_limit))
+        if not points:
             raise ValueError("parameter_batch must contain at least one vector.")
 
+        while points:
+            circuit_limit = None if remote else _LOCAL_BATCH_EXECUTIONS // len(points)
+            yield from zip(
+                points,
+                self._evaluate_chunk(
+                    points,
+                    shots,
+                    mode or ExecutionMode.JOB,
+                    provider_params,
+                    circuit_limit,
+                ),
+            )
+            points = list(islice(vectors, point_limit))
+
+    def _evaluate_chunk(
+        self,
+        parameter_vectors: Sequence[npt.NDArray[np.float64]],
+        shots: Optional[int],
+        mode: ExecutionMode,
+        provider_params: Optional[ProviderParams],
+        circuit_limit: Optional[int],
+    ) -> tuple[tuple[Result, ...], ...]:
+        bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit)
+        if circuit_limit is None:
+            bindings = iter(tuple(bindings))
+
+        width = len(self._prepared)
+        size = len(parameter_vectors)
+        isolate_results = size * width > 1
+        ordered: list[Optional[Result]] = [None] * (size * width)
+        for subset, binding in bindings:
+            batch = run(
+                binding, self.backend, mode=mode, provider_params=provider_params
+            )
+            if len(batch) != len(subset) * size:
+                raise RuntimeError("Provider returned an unexpected result count.")
+            for index, result in enumerate(batch):
+                group_index, point_index = divmod(index, size)
+                if isolate_results:
+                    result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
+                ordered[point_index * width + subset[group_index]] = result
+
+        complete = cast(list[Result], ordered)
+        return tuple(
+            tuple(complete[offset : offset + width])
+            for offset in range(0, len(complete), width)
+        )
+
+    def _batch_bindings(
+        self,
+        parameter_vectors: Sequence[npt.NDArray[np.float64]],
+        shots: Optional[int],
+        circuit_limit: Optional[int],
+    ) -> Iterator[tuple[list[int], CircuitBinding]]:
+        """Prepare ZIP bindings with compatible job types and shot counts."""
         names = tuple(map(str, self.variables))
         optimized_names = set(names)
         values = [dict(zip(names, map(float, point))) for point in parameter_vectors]
-        grouped: dict[
-            tuple[JobType, Optional[int]], list[tuple[int, CircuitBinding]]
-        ] = {}
-        memo: dict[int, Any] = {}
+        grouped: dict[tuple[JobType, Optional[int]], list[int]] = {}
         for circuit_index, prepared in enumerate(self._prepared):
             measurement = prepared.measurement
             effective_shots = (
@@ -318,7 +388,6 @@ class VQAModule:
                 isinstance(measurement, BasisMeasure) and effective_shots == 0
             ):
                 job_type = JobType.STATE_VECTOR
-                measurement = None
                 effective_shots = None
             elif isinstance(measurement, ExpectationMeasure):
                 job_type = JobType.OBSERVABLE
@@ -328,62 +397,41 @@ class VQAModule:
                 raise TypeError(
                     f"Unsupported VQA measurement: {type(measurement).__name__}."
                 )
-            if measurement is not None and effective_shots is not None:
-                measurement = deepcopy(measurement, memo)
-                measurement.shots = effective_shots
+            grouped.setdefault((job_type, effective_shots), []).append(circuit_index)
 
-            fixed_values = {
-                name: value
-                for name, value in prepared.base_values.items()
-                if name not in optimized_names
-            }
-            sweep = CircuitBinding(
-                deepcopy(prepared.circuit, memo),
-                values=[fixed_values | point for point in values],
-                measurements=measurement,
-                mode=BindingMode.ZIP,
-            )
-            grouped.setdefault((job_type, effective_shots), []).append(
-                (circuit_index, sweep)
-            )
-
-        width = len(self._prepared)
-        size = len(parameter_vectors)
-        isolate_results = size * width > 1
-        ordered: list[Optional[Result]] = [None] * (size * width)
-        execution_mode = mode or ExecutionMode.JOB
-        for group in grouped.values():
-            binding = (
-                group[0][1]
-                if len(group) == 1
-                else CircuitBinding([sweep for _, sweep in group], mode=BindingMode.ZIP)
-            )
-            batch = run(
-                binding,
-                self.backend,
-                mode=execution_mode,
-                provider_params=(
-                    provider_params
-                    if provider_params is not None
-                    else self.provider_params
-                ),
-            )
-            if len(batch.results) != len(group) * size:
-                raise RuntimeError("Provider returned an unexpected result count.")
-            for group_index, (circuit_index, _) in enumerate(group):
-                for point_index in range(size):
-                    result = batch.results[group_index * size + point_index]
-                    if isolate_results:
-                        result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
-                    ordered[point_index * width + circuit_index] = result
-
-        if any(result is None for result in ordered):
-            raise RuntimeError("Provider batch did not return every VQA result.")
-        complete = tuple(result for result in ordered if result is not None)
-        return tuple(
-            tuple(complete[offset : offset + width])
-            for offset in range(0, len(complete), width)
-        )
+        for (_, effective_shots), group in grouped.items():
+            indices = iter(group)
+            while subset := list(islice(indices, circuit_limit)):
+                memo: dict[int, Any] = {}
+                sweeps: list[CircuitBinding] = []
+                for circuit_index in subset:
+                    prepared = self._prepared[circuit_index]
+                    measurement = (
+                        None
+                        if effective_shots is None
+                        else deepcopy(prepared.measurement, memo)
+                    )
+                    if measurement is not None and effective_shots is not None:
+                        measurement.shots = effective_shots
+                    fixed_values = {
+                        name: value
+                        for name, value in prepared.base_values.items()
+                        if name not in optimized_names
+                    }
+                    sweeps.append(
+                        CircuitBinding(
+                            deepcopy(prepared.circuit, memo),
+                            values=[fixed_values | point for point in values],
+                            measurements=measurement,
+                            mode=BindingMode.ZIP,
+                        )
+                    )
+                binding = (
+                    sweeps[0]
+                    if len(sweeps) == 1
+                    else CircuitBinding(sweeps, mode=BindingMode.ZIP)
+                )
+                yield subset, binding
 
     def cost(
         self,
@@ -412,7 +460,9 @@ class VQAModule:
             This method does not append to optimization history.
         """
         values = self._parameters(current_params)
-        results = self._evaluate_batch([values], shots, mode, provider_params)[0]
+        _, results = next(
+            self._evaluate_batches([values], shots, mode, provider_params)
+        )
         return self._cost_from_results(values, results)
 
     def cost_batch(
@@ -439,12 +489,17 @@ class VQAModule:
                 not return one finite real cost per vector.
 
         Note:
-            Providers supporting batches receive compatible circuits together.
+            A batch cost function receives the full population once.
             This method does not append to optimization history.
         """
-        vectors = [self._parameters(parameters) for parameters in parameter_batch]
-        results = self._evaluate_batch(vectors, shots, mode, provider_params)
+        evaluated = self._evaluate_batches(
+            (self._parameters(parameters) for parameters in parameter_batch),
+            shots,
+            mode,
+            provider_params,
+        )
         if self.batch_cost_function is not None:
+            vectors, results = zip(*evaluated)
             costs = np.asarray(self.batch_cost_function(np.stack(vectors), results))
             if costs.shape != (len(vectors),):
                 raise ValueError(
@@ -456,9 +511,11 @@ class VQAModule:
             if not np.all(np.isfinite(losses)):
                 raise ValueError("Batch cost function must return finite real costs.")
             return losses
+        if self.cost_function is not None:
+            evaluated = iter(tuple(evaluated))
         return tuple(
             self._cost_from_results(vector, point_results)
-            for vector, point_results in zip(vectors, results)
+            for vector, point_results in evaluated
         )
 
     def residuals(
@@ -472,7 +529,9 @@ class VQAModule:
         if self.residual_function is None:
             raise ValueError("TRF requires a residual_function.")
         values = self._parameters(current_params)
-        results = self._evaluate_batch([values], shots, mode, provider_params)[0]
+        _, results = next(
+            self._evaluate_batches([values], shots, mode, provider_params)
+        )
         raw_residuals = np.asarray(self.residual_function(values, results))
         if np.iscomplexobj(raw_residuals):
             raise ValueError("Residuals must be real.")
