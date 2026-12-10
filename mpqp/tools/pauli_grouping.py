@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 import numpy as np
 import numpy.typing as npt
 
@@ -80,10 +81,7 @@ def pauli_grouping_greedy(
 
 
 def pauli_monomial_eigenvalues(monom: PauliStringMonomial) -> npt.NDArray[np.float64]:
-    result = np.array([1], dtype=np.float64)
-    for atom in monom.atoms:
-        result = np.kron(result, atom.eigen_values)
-    return result  # pyright: ignore[reportReturnType]
+    return np.where(monom.positive_eigen_values, 1.0, -1.0)
 
 
 def full_commutation_pauli_grouping_ibm_clique(monomials: list[PauliStringMonomial]):

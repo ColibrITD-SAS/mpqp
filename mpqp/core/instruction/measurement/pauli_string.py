@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from enum import Enum, auto
-from functools import reduce
+from functools import lru_cache, reduce
 from numbers import Real
 from operator import mul
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, overload
@@ -44,6 +44,19 @@ if TYPE_CHECKING:
     from sympy import Basic, Expr
 
     Coef = Union[Real, float, Expr, Basic]
+
+
+@lru_cache(maxsize=128)
+def _positive_eigen_values(
+    atom_labels: tuple[str, ...],
+) -> npt.NDArray[np.bool_]:
+    """Return cached monomial eigenvalues for an ordered sequence of atoms."""
+    eigvals = reduce(
+        np.kron, [_pauli_atom_dict[label].eigen_values for label in atom_labels]
+    )
+    positive_eigen_values = eigvals > 0
+    positive_eigen_values.flags.writeable = False
+    return positive_eigen_values
 
 
 class CommutingTypes(Enum):
@@ -984,8 +997,7 @@ class PauliStringMonomial(PauliString):
             >>> (pX@ pY@ pI).positive_eigen_values  # doctest: +NORMALIZE_WHITESPACE
             array([ True, True, False, False, False, False, True, True])
         """
-        eigvals = reduce(np.kron, [a.eigen_values for a in self.atoms])
-        return eigvals > 0
+        return _positive_eigen_values(tuple(atom.label for atom in self.atoms))
 
     def __deepcopy__(self, memo: Optional[dict[int, Any]] = None):
         """Create a deep copy of the object.
