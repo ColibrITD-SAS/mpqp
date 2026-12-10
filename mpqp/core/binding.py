@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         IBMDevice,
         QUANTINUUMDevice,
     )
+    from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
 
 
 BindingExecution = tuple[QCircuit, Optional[BindingParameters], Optional[Measure]]
@@ -592,7 +593,9 @@ class CircuitBinding:
     ) -> tuple[ProgramSet, list[Any]]: ...
     @overload
     def to_other_device(
-        self, device: IBMDevice, backend_sim: Optional[AerSimulator] = None
+        self,
+        device: IBMDevice | StaticIBMSimulatedDevice,
+        backend_sim: Optional[AerSimulator] = None,
     ) -> list[tuple[EstimatorPubLike, list[ExecutionContext]]]: ...
     @overload
     def to_other_device(
@@ -648,8 +651,9 @@ class CircuitBinding:
             IBMDevice,
             QUANTINUUMDevice,
         )
+        from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
 
-        if isinstance(device, IBMDevice):
+        if isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
             from mpqp.translation.qiskit import circuitbinding_to_pubs
 
             return circuitbinding_to_pubs(self, device)

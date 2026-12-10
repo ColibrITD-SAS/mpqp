@@ -434,7 +434,10 @@ def compute_expectation_value(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-    from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
+    from mpqp.execution.simulated_devices import (
+        StaticIBMSimulatedDevice,
+        _fake_backend_cache,  # pyright: ignore[reportPrivateUsage]
+    )
 
     pubs_to_run = []
     context_jobs_to_run: list[list[ExecutionContext]] = []
@@ -477,16 +480,20 @@ def compute_expectation_value(
         pubs_to_run = [(ibm_circuit, qiskit_observables)]
         context_jobs_to_run = [[ExecutionContext(job=job, index=0)]]
 
-    if isinstance(job.device, StaticIBMSimulatedDevice) or nb_shots != 0:
+    if isinstance(job.device, StaticIBMSimulatedDevice):
+        from qiskit.primitives import BackendEstimatorV2
+
+        # IBM Runtime's local service copies the backend before using this primitive.
+        estimator = BackendEstimatorV2(
+            backend=_fake_backend_cache.get(job.device),
+            options={"default_precision": 1 / math.sqrt(nb_shots)} if nb_shots else None,
+        )
+    elif nb_shots != 0:
         from qiskit_ibm_runtime import EstimatorV2 as Runtime_Estimator
 
-        backend = (
-            job.device.value()
-            if isinstance(job.device, StaticIBMSimulatedDevice)
-            else simulator
+        estimator = Runtime_Estimator(
+            mode=simulator, options={"default_shots": nb_shots}
         )
-        options = {"default_shots": nb_shots}
-        estimator = Runtime_Estimator(mode=backend, options=options)
 
     else:
         if simulator is None:
@@ -1027,6 +1034,7 @@ def run_aer(job: Job) -> Result | BatchResult:
     if TYPE_CHECKING:
         assert isinstance(job.device, (IBMDevice, StaticIBMSimulatedDevice))
 
+    backend_sim: AerSimulator | None
     if isinstance(job.circuit, CircuitBinding):
         binding = job.circuit
         if isinstance(job.device, StaticIBMSimulatedDevice):
@@ -1034,7 +1042,11 @@ def run_aer(job: Job) -> Result | BatchResult:
                 warnings.warn(
                     "NoiseModel are ignored when running the circuit on a SimulatedDevice"
                 )
-            backend_sim = job.device.to_noisy_simulator()
+            backend_sim = (
+                None
+                if job.job_type == JobType.OBSERVABLE
+                else job.device.to_noisy_simulator()
+            )
         else:
             backend_sim = AerSimulator(method=job.device.value)
 
@@ -1066,6 +1078,7 @@ def run_aer(job: Job) -> Result | BatchResult:
                 shots=binding.shots,
             )
         elif job.job_type in (JobType.SAMPLE, JobType.STATE_VECTOR):
+            assert backend_sim is not None
             return _run_aer_binding(job, binding, backend_sim)
 
         raise ValueError(f"Job type {job.job_type} not handled in CircuitBinding.")
@@ -1075,7 +1088,10 @@ def run_aer(job: Job) -> Result | BatchResult:
             warnings.warn(
                 "NoiseModel are ignored when running the circuit on a SimulatedDevice"
             )
-        backend_sim = job.device.to_noisy_simulator()
+        backend_sim = (
+            None if job.job_type == JobType.OBSERVABLE
+            else job.device.to_noisy_simulator()
+        )
     elif job.circuit.noises:
         qiskit_circuit = job.circuit.transpiled_for_device(job.device)
         if job.circuit.transpiled_noise_model is None:
@@ -1092,6 +1108,7 @@ def run_aer(job: Job) -> Result | BatchResult:
         assert isinstance(qiskit_circuit, QuantumCircuit)
 
     if job.job_type == JobType.STATE_VECTOR:
+        assert backend_sim is not None
         qiskit_circuit = qiskit_circuit.copy()
         qiskit_circuit.save_statevector()  # pyright: ignore[reportAttributeAccessIssue]
         job.status = JobStatus.RUNNING
@@ -1100,6 +1117,7 @@ def run_aer(job: Job) -> Result | BatchResult:
         result_sim = job_sim.result()
         result = extract_result(result_sim, job, job.device)
     elif job.job_type == JobType.SAMPLE:
+        assert backend_sim is not None
         if TYPE_CHECKING:
             assert job.measure is not None
         job.status = JobStatus.RUNNING

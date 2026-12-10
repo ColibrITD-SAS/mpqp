@@ -106,6 +106,8 @@ integer overrides it only for that evaluation or optimization stage.
 For ``BasisMeasure``, switching between zero and positive shots changes the
 measurement instructions. The module prepares and caches the second parametric
 variant on first use; subsequent evaluations reuse it.
+IBM fake devices evaluate expectation batches with the backend's noise model.
+With zero shots, they use the local estimator's default precision.
 
 A residual function for ``scipy.optimize.least_squares`` can call ``evaluate``
 and construct its residual vector from the returned results. An analytical

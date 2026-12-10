@@ -16,20 +16,23 @@ from mpqp import (
     IBMDevice,
     Observable,
     QCircuit,
+    pI,
     pX,
     pZ,
+    run,
 )
 from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import ExecutionMode
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import BatchResult, Result
+from mpqp.execution.simulated_devices import IBMSimulatedDevice
 from mpqp.execution.vqa.optimizer import (
     OptimizableFunc,
     OptimizerInput,
     OptimizerOptions,
 )
 from mpqp.execution.vqa.vqa import Optimizer, OptimizerData, VQAModule
-from mpqp.gates import Ry, Rz, X
+from mpqp.gates import CNOT, Ry, Rz, X
 
 pytestmark = pytest.mark.provider("qiskit")
 theta, phi, scale = symbols("theta phi scale")
@@ -40,6 +43,88 @@ def circuit(
     angle: Expr = theta, measurement: BasisMeasure | ExpectationMeasure | None = None
 ) -> QCircuit:
     return QCircuit([Ry(angle, 0), measurement or ExpectationMeasure(Observable(pZ))])
+
+
+def test_vqa_on_ibm_fake_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    from qiskit.transpiler import preset_passmanagers
+    from qiskit_aer import AerSimulator
+    from qiskit_ibm_runtime.fake_provider import FakeManilaV2
+
+    fake_instances: list[FakeManilaV2] = []
+    aer_instances: list[AerSimulator] = []
+    fake_init = FakeManilaV2.__init__
+    aer_init = AerSimulator.__init__
+    aer_run = AerSimulator.run
+    pass_manager = preset_passmanagers.generate_preset_pass_manager
+
+    def init_fake(backend: FakeManilaV2) -> None:
+        fake_instances.append(backend)
+        fake_init(backend)
+
+    def init_aer(simulator: AerSimulator, **options: Any) -> None:
+        aer_instances.append(simulator)
+        aer_init(simulator, **options)
+
+    def seeded_run(simulator: AerSimulator, circuits: Any, **options: Any):
+        assert getattr(simulator.options, "noise_model", None) is not None
+        return aer_run(simulator, circuits, **(options | {"seed_simulator": 11}))
+
+    def seeded_pass_manager(**options: Any):
+        options["seed_transpiler"] = 11
+        return pass_manager(**options)
+
+    monkeypatch.setattr(FakeManilaV2, "__init__", init_fake)
+    monkeypatch.setattr(AerSimulator, "__init__", init_aer)
+    monkeypatch.setattr(AerSimulator, "run", seeded_run)
+    monkeypatch.setattr(
+        preset_passmanagers, "generate_preset_pass_manager", seeded_pass_manager
+    )
+
+    def evaluate() -> None:
+        device = IBMSimulatedDevice.FakeManilaV2
+        observable = circuit(measurement=ExpectationMeasure(Observable(pZ), shots=128))
+        vqa = VQAModule(observable, device)
+        single = vqa.evaluate([0.4], shots=256)[0]
+        assert single.shots == 256
+        assert single.expectation_values == pytest.approx(np.cos(0.4), abs=0.15)
+        assert vqa.cost([0.4]) == pytest.approx(np.cos(0.4), abs=0.15)
+
+        scalar = run(
+            QCircuit([Ry(0.4, 0), ExpectationMeasure(Observable(pZ), shots=64)]),
+            device,
+        )
+        assert isinstance(scalar, Result)
+        assert scalar.shots == 64
+        assert scalar.expectation_values == pytest.approx(np.cos(0.4), abs=0.20)
+
+        # Routing the CX and embedding the reordered targets both affect the PUB.
+        routed = QCircuit(3)
+        routed.add(
+            [
+                X(0),
+                CNOT(0, 2),
+                Ry(theta, 2),
+                ExpectationMeasure(
+                    [Observable(pZ @ pI, label="Z2"), Observable(pI @ pZ, label="Z0")],
+                    targets=[2, 0],
+                    shots=128,
+                ),
+            ]
+        )
+        batch = VQAModule([observable, routed], device).evaluate_batch(
+            [[0.4], [1.3]], shots=512
+        )
+        for angle, (plain, routed_result) in zip((0.4, 1.3), batch, strict=True):
+            assert plain.shots == routed_result.shots == 512
+            assert plain.expectation_values == pytest.approx(np.cos(angle), abs=0.20)
+            assert routed_result.expectation_values == pytest.approx(
+                {"Z2": -np.cos(angle), "Z0": -1}, abs=0.20
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(evaluate).result()
+
+    assert len(fake_instances) == len(aer_instances) == 1
 
 
 def test_compile_once_and_bind_expressions(monkeypatch: pytest.MonkeyPatch) -> None:

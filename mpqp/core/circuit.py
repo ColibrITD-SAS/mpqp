@@ -1763,7 +1763,10 @@ class QCircuit:
             QUANTINUUMDevice,
         )
         from mpqp.execution.providers.ibm import JobType
-        from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
+        from mpqp.execution.simulated_devices import (
+            StaticIBMSimulatedDevice,
+            _fake_backend_cache,  # pyright: ignore[reportPrivateUsage]
+        )
 
         if isinstance(device, AZUREDevice):
             return self.to_other_device(
@@ -1830,13 +1833,15 @@ class QCircuit:
         if isinstance(device, (IBMDevice, StaticIBMSimulatedDevice)):
             if job_type == JobType.STATE_VECTOR:
                 skip_measurements = True
-            if (
-                isinstance(device, StaticIBMSimulatedDevice)
-                and device.value().num_qubits < self.nb_qubits
-            ):
+            fake_backend = (
+                _fake_backend_cache.get(device)
+                if isinstance(device, StaticIBMSimulatedDevice)
+                else None
+            )
+            if fake_backend is not None and fake_backend.num_qubits < self.nb_qubits:
                 raise DeviceJobIncompatibleError(
                     f"Number of qubits of the circuit ({self.nb_qubits}) is higher "
-                    f"than the one of the IBMSimulatedDevice ({device.value().num_qubits})."
+                    f"than the one of the IBMSimulatedDevice ({fake_backend.num_qubits})."
                 )
             from mpqp.translation.qiskit import mpqp_to_qiskit
 
@@ -1925,17 +1930,15 @@ class QCircuit:
                             else:
                                 raise e
 
-                    elif job_type == JobType.OBSERVABLE:
-                        if isinstance(device, StaticIBMSimulatedDevice):
-                            from qiskit.transpiler.preset_passmanagers import (
-                                generate_preset_pass_manager,
-                            )
+                    elif job_type == JobType.OBSERVABLE and fake_backend is not None:
+                        from qiskit.transpiler.preset_passmanagers import (
+                            generate_preset_pass_manager,
+                        )
 
-                            backend = device.value()
-                            pm = generate_preset_pass_manager(
-                                optimization_level=0, backend=backend
-                            )
-                            qiskit_circuit = pm.run(qiskit_circuit)
+                        pm = generate_preset_pass_manager(
+                            optimization_level=0, backend=fake_backend
+                        )
+                        qiskit_circuit = pm.run(qiskit_circuit)
             else:
                 from qiskit.transpiler.preset_passmanagers import (
                     generate_preset_pass_manager,

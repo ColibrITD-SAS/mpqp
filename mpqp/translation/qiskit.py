@@ -246,9 +246,12 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         Returns:
             Estimator inputs paired with their ordered execution contexts.
         """
+        from mpqp.core.circuit import QCircuit
         from mpqp.core.instruction import ExpectationMeasure
         from mpqp.core.languages import Language
         from mpqp.execution import Job, JobType
+        from mpqp.execution.runner import generate_job
+        from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
         from mpqp.tools.binding_utils import create_binding_execution_circuit
 
         if binding.job_type != JobType.OBSERVABLE:
@@ -260,8 +263,11 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
 
         from mpqp.tools.binding_utils import translate_binding_circuits
 
+        is_fake_backend = isinstance(device, StaticIBMSimulatedDevice)
         translated_circuits = (
-            translate_binding_circuits(binding, device) if transpile else {}
+            translate_binding_circuits(binding, device)
+            if transpile and not is_fake_backend
+            else {}
         )
 
         grouped = {}
@@ -271,11 +277,25 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         pubs_with_context = []
         for executions in grouped.values():
             _, circuit, _, _ = executions[0]
-            q_c = (
-                translated_circuits.get(id(circuit))
-                if transpile
-                else circuit.to_other_language(Language.QISKIT)
-            )
+            contexts = []
+            for index, c, values, measure in executions:
+                context = create_binding_execution_circuit(c, measure)
+                job = (
+                    generate_job(context, device)
+                    if is_fake_backend
+                    else Job(binding.job_type, context, device)
+                )
+                job.values = values
+                contexts.append(ExecutionContext(job=job, index=index))
+
+            if not transpile:
+                q_c = circuit.to_other_language(Language.QISKIT)
+            elif is_fake_backend:
+                executable = contexts[0].job.circuit
+                assert isinstance(executable, QCircuit)
+                q_c = executable.to_other_device(device)
+            else:
+                q_c = translated_circuits.get(id(circuit))
             if q_c is None:
                 raise ValueError(
                     f"Circuit with id {id(circuit)} wasn't found in the binding, please contact the maintainers of this library."
@@ -287,8 +307,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
             parameter_names = [p.name for p in q_c.parameters]
             params = []
             q_obs = []
-            contexts = []
-            for index, c, values, measure in executions:
+            for (_, _, values, measure), context in zip(executions, contexts):
                 normalized_values = {str(k): v for k, v in (values or {}).items()}
                 missing = [
                     name for name in parameter_names if name not in normalized_values
@@ -298,6 +317,8 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
                         f"Missing values for circuit parameters: {missing}"
                     )
                 params.append([normalized_values[name] for name in parameter_names])
+                if is_fake_backend:
+                    measure = context.job.measure
                 if not isinstance(measure, ExpectationMeasure):
                     raise ValueError(
                         "Observable bindings require expectation measures."
@@ -311,13 +332,6 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
                         )
                         for obs in measure.observables
                     ]
-                )
-                context = create_binding_execution_circuit(c, measure)
-                contexts.append(
-                    ExecutionContext(
-                        job=Job(binding.job_type, context, device, values=values),
-                        index=index,
-                    )
                 )
 
             if all(len(p) == 0 for p in params):

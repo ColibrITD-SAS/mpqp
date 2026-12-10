@@ -7,6 +7,8 @@ other simulated devices (QLM has this feature for instance."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+from threading import local
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from mpqp.execution import AvailableDevice
@@ -102,6 +104,19 @@ class StaticIBMSimulatedDevice(SimulatedDevice):
         name = name.upper()
         devices_names = IBMDevice._member_names_
         return not any(name in device for device in devices_names)
+
+
+class _FakeBackendCache(local):
+    def __init__(self) -> None:
+        # FakeBackend lazily initializes its simulator and owns mutable options.
+        @lru_cache(maxsize=4)
+        def get(device: StaticIBMSimulatedDevice) -> FakeBackendV2:
+            return device.value()
+
+        self.get = get
+
+
+_fake_backend_cache = _FakeBackendCache()
 
 
 class _LazyIBMSimulatedDevice:
