@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from mpqp import QCircuit
 from mpqp.core._keys import ObjectKey, Snapshot
-from mpqp.core.binding import CircuitBinding
+from mpqp.core.binding import BindingExecution, CircuitBinding
 from mpqp.core.instruction.gates import ControlledGate, Gate, Id
 from mpqp.core.instruction.gates.native_gates import NativeGate
 from mpqp.core.instruction.measurement import BasisMeasure
@@ -31,7 +31,6 @@ from mpqp.noise import DimensionalNoiseModel, NoiseModel
 from mpqp.tools.errors import (
     DeviceJobIncompatibleError,
     IBMRemoteExecutionError,
-    InstructionParsingError,
 )
 
 if TYPE_CHECKING:
@@ -394,6 +393,29 @@ def _get_exact_aer_estimator(
     return EstimatorV2(options={"backend_options": dict(backend_options)})
 
 
+def _new_noisy_aer(
+    device: IBMDevice, exact: bool, noise_model: Qiskit_NoiseModel | None = None
+) -> tuple[AerSimulator, AerEstimator | None]:
+    if exact:
+        from qiskit_aer.primitives import EstimatorV2
+
+        estimator = EstimatorV2(
+            options={
+                "backend_options": {
+                    "method": device.value,
+                    "noise_model": noise_model,
+                    "shots": 0,
+                }
+            }
+        )
+        # Aer owns this backend. from_backend() would construct a second one.
+        return estimator._backend, estimator  # pyright: ignore[reportPrivateUsage]
+
+    from qiskit_aer import AerSimulator
+
+    return AerSimulator(method=device.value, noise_model=noise_model), None
+
+
 def compute_expectation_value(
     job: Job,
     simulator: Optional["AerSimulator"],
@@ -401,6 +423,7 @@ def compute_expectation_value(
     pubs: Optional[list["EstimatorPubLike"]] = None,
     pubs_contexts: Optional[list[list[ExecutionContext]]] = None,
     shots: Optional[int] = None,
+    exact_estimator: Optional["AerEstimator"] = None,
 ) -> Result | BatchResult:
     """Configures observable job and run it locally, and returns the
     corresponding Result. Supports both single circuits and batched PUBs.
@@ -418,6 +441,7 @@ def compute_expectation_value(
         pubs_contexts: For each PUB, execution contexts containing jobs and
             their original unroll indices.
         shots: optional number of shots per executables.
+        exact_estimator: Optional exact Aer estimator owning the prepared simulator.
 
     Returns:
         The Result or BatchResult containing the expectation values related to the job.
@@ -480,7 +504,9 @@ def compute_expectation_value(
         pubs_to_run = [(ibm_circuit, qiskit_observables)]
         context_jobs_to_run = [[ExecutionContext(job=job, index=0)]]
 
-    if isinstance(job.device, StaticIBMSimulatedDevice):
+    if exact_estimator is not None:
+        estimator = exact_estimator
+    elif isinstance(job.device, StaticIBMSimulatedDevice):
         from qiskit.primitives import BackendEstimatorV2
 
         # IBM Runtime's local service copies the backend before using this primitive.
@@ -911,11 +937,14 @@ def generate_qiskit_noise_model(
 
 
 def _run_aer_binding(
-    job: Job, binding: CircuitBinding, backend: AerSimulator
+    job: Job,
+    binding: CircuitBinding,
+    backend: AerSimulator,
+    resolved: list[BindingExecution],
+    translated: dict[int, QuantumCircuit] | None = None,
 ) -> BatchResult:
     """Run one Aer template per circuit and measurement configuration."""
     from qiskit import ClassicalRegister, QuantumCircuit
-    from qiskit_aer import AerSimulator
 
     from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
     from mpqp.tools.binding_utils import (
@@ -925,7 +954,6 @@ def _run_aer_binding(
 
     device = job.device
     assert isinstance(device, (IBMDevice, StaticIBMSimulatedDevice))
-    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
     groups: dict[tuple[int, int], list[ExecutionContext]] = {}
     for index, (circuit, values, measurement) in enumerate(resolved):
         contexts = groups.setdefault((id(circuit), id(measurement)), [])
@@ -936,13 +964,8 @@ def _run_aer_binding(
             ExecutionContext(Job(job.job_type, context, device, values=values), index)
         )
 
-    translated = {}
-    if isinstance(device, IBMDevice):
+    if translated is None and isinstance(device, IBMDevice):
         translated = translate_binding_circuits(binding, device, backend_sim=backend)
-        if binding.transpiled_noise_model is not None:
-            backend = AerSimulator(
-                method=device.value, noise_model=binding.transpiled_noise_model
-            )
 
     templates: list[QuantumCircuit] = []
     parameter_binds: list[dict[Parameter, list[float]]] = []
@@ -954,6 +977,7 @@ def _run_aer_binding(
             template = context_job.circuit.to_other_device(device, backend_sim=backend)
             assert isinstance(template, QuantumCircuit)
         else:
+            assert translated is not None
             unmeasured = translated[circuit_id]
             assert isinstance(unmeasured, QuantumCircuit)
             template = unmeasured.copy()
@@ -1016,6 +1040,83 @@ def _run_aer_binding(
     return BatchResult([ordered[index] for index in range(len(resolved))])
 
 
+def _run_aer_observable_binding(
+    job: Job,
+    binding: CircuitBinding,
+    backend: AerSimulator | None,
+    resolved: list[BindingExecution],
+    translated: dict[int, QuantumCircuit] | None = None,
+    exact_estimator: AerEstimator | None = None,
+) -> Result | BatchResult:
+    from mpqp.translation.qiskit import circuitbinding_to_pubs
+
+    pubs_with_context = circuitbinding_to_pubs(
+        binding, job.device, resolved=resolved, translated=translated
+    )
+    return compute_expectation_value(
+        job,
+        backend,
+        pubs=[pub for pub, _ in pubs_with_context],
+        pubs_contexts=[contexts for _, contexts in pubs_with_context],
+        shots=binding.shots,
+        exact_estimator=exact_estimator,
+    )
+
+
+@dataclass
+class _NoisyAerGroup:
+    noise_model: Qiskit_NoiseModel
+    circuits: dict[int, QCircuit]
+    indices: list[int]
+
+
+def _run_noisy_aer_binding(
+    job: Job,
+    binding: CircuitBinding,
+    device: IBMDevice,
+    resolved: list[BindingExecution],
+) -> BatchResult:
+    groups: list[_NoisyAerGroup] = []
+    groups_by_circuit: dict[int, _NoisyAerGroup] = {}
+    for index, (circuit, _, _) in enumerate(resolved):
+        circuit_id = id(circuit)
+        group = groups_by_circuit.get(circuit_id)
+        if group is None:
+            model, modified = generate_qiskit_noise_model(
+                circuit, noises=binding.noises
+            )
+            group = next(
+                (group for group in groups if group.noise_model == model), None
+            )
+            if group is None:
+                group = _NoisyAerGroup(model, {}, [])
+                groups.append(group)
+            group.circuits[circuit_id] = modified
+            groups_by_circuit[circuit_id] = group
+        group.indices.append(index)
+
+    observable = job.job_type == JobType.OBSERVABLE
+    ordered: dict[int, Result] = {}
+    for group in groups:
+        backend, estimator = _new_noisy_aer(
+            device, observable and binding.shots == 0, group.noise_model
+        )
+        translated = {
+            circuit_id: circuit.to_other_device(device, backend_sim=backend)
+            for circuit_id, circuit in group.circuits.items()
+        }
+        executions = [resolved[index] for index in group.indices]
+        if observable:
+            results = _run_aer_observable_binding(
+                job, binding, backend, executions, translated, estimator
+            )
+        else:
+            results = _run_aer_binding(job, binding, backend, executions, translated)
+        assert isinstance(results, BatchResult)
+        ordered.update(zip(group.indices, results))
+    return BatchResult([ordered[index] for index in range(len(resolved))])
+
+
 def run_aer(job: Job) -> Result | BatchResult:
     """Executes the job on the right AER local simulator precised in the job in
     parameter.
@@ -1043,6 +1144,10 @@ def run_aer(job: Job) -> Result | BatchResult:
     backend_sim: AerSimulator | None
     if isinstance(job.circuit, CircuitBinding):
         binding = job.circuit
+        resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+        if isinstance(job.device, IBMDevice) and binding.is_noisy:
+            return _run_noisy_aer_binding(job, binding, job.device, resolved)
+
         if isinstance(job.device, StaticIBMSimulatedDevice):
             if binding.is_noisy:
                 warnings.warn(
@@ -1057,38 +1162,14 @@ def run_aer(job: Job) -> Result | BatchResult:
             backend_sim = AerSimulator(method=job.device.value)
 
         if job.job_type == JobType.OBSERVABLE:
-
-            from mpqp.translation.qiskit import circuitbinding_to_pubs
-
-            resolved = (
-                job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
-            )
-            pubs_with_context = circuitbinding_to_pubs(
-                binding, job.device, resolved=resolved
-            )
-            if (
-                not isinstance(job.device, StaticIBMSimulatedDevice)
-                and binding.transpiled_noise_model is not None
-            ):
-                backend_sim = AerSimulator(
-                    method=job.device.value,
-                    noise_model=binding.transpiled_noise_model,
-                )
-            pubs = [item[0] for item in pubs_with_context]
-            contexts = [item[1] for item in pubs_with_context]
-            return compute_expectation_value(
-                job,
-                backend_sim,
-                pubs=pubs,
-                pubs_contexts=contexts,
-                shots=binding.shots,
-            )
+            return _run_aer_observable_binding(job, binding, backend_sim, resolved)
         elif job.job_type in (JobType.SAMPLE, JobType.STATE_VECTOR):
             assert backend_sim is not None
-            return _run_aer_binding(job, binding, backend_sim)
+            return _run_aer_binding(job, binding, backend_sim, resolved)
 
         raise ValueError(f"Job type {job.job_type} not handled in CircuitBinding.")
 
+    exact_estimator = None
     if isinstance(job.device, StaticIBMSimulatedDevice):
         if job.circuit.noises:
             warnings.warn(
@@ -1099,18 +1180,20 @@ def run_aer(job: Job) -> Result | BatchResult:
             if job.job_type == JobType.OBSERVABLE
             else job.device.to_noisy_simulator()
         )
-    elif job.circuit.noises:
         qiskit_circuit = job.circuit.transpiled_for_device(job.device)
-        if job.circuit.transpiled_noise_model is None:
-            raise InstructionParsingError("transpiled_noise_model is not initialized")
-        backend_sim = AerSimulator(
-            method=job.device.value,
-            noise_model=job.circuit.transpiled_noise_model,
+    elif job.circuit.noises:
+        exact_backend = None
+        if isinstance(job.measure, ExpectationMeasure) and job.measure.shots == 0:
+            exact_backend, exact_estimator = _new_noisy_aer(job.device, exact=True)
+        qiskit_circuit, backend_sim = (
+            job.circuit._transpile_noisy_aer(  # pyright: ignore[reportPrivateUsage]
+                job.device, exact_backend
+            )
         )
     else:
         backend_sim = AerSimulator(method=job.device.value)
+        qiskit_circuit = job.circuit.transpiled_for_device(job.device)
 
-    qiskit_circuit = job.circuit.transpiled_for_device(job.device)
     if TYPE_CHECKING:
         assert isinstance(qiskit_circuit, QuantumCircuit)
 
@@ -1133,7 +1216,9 @@ def run_aer(job: Job) -> Result | BatchResult:
         result_sim = job_sim.result()
         result = extract_result(result_sim, job, job.device)
     elif job.job_type == JobType.OBSERVABLE:
-        result = compute_expectation_value(job, backend_sim, qiskit_circuit)
+        result = compute_expectation_value(
+            job, backend_sim, qiskit_circuit, exact_estimator=exact_estimator
+        )
     else:
         raise ValueError(f"Job type {job.job_type} not handled.")
 

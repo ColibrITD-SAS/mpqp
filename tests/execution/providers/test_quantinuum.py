@@ -316,6 +316,99 @@ def test_local_tket_binding_compiles_symbolic_circuit_once():
     assert [result.counts for result in batch.results] == [[10, 0], [0, 10]]
 
 
+def test_local_tket_compilation_reuses_only_matching_batches():
+    from pytket.extensions.qiskit.backends.aer import AerBackend
+
+    theta = Symbol("tket_sample_cache_theta")
+    first = QCircuit([Ry(theta, 0)])
+    second = QCircuit([Ry(theta, 0), X(0)])
+    device = QUANTINUUMDevice.TKET_AER_SIMULATOR
+    compile_circuits = AerBackend.get_compiled_circuits
+
+    with patch.object(
+        AerBackend, "get_compiled_circuits", autospec=True, side_effect=compile_circuits
+    ) as compile_batch:
+        for circuits, angle, shots, level, expected_counts, compilation_count in [
+            ([first, second], 0.0, 10, 1, [[10, 0], [0, 10]], 1),
+            ([first, second], np.pi, 15, 1, [[0, 15], [15, 0]], 1),
+            ([first, second], np.pi, 15, 2, [[0, 15], [15, 0]], 2),
+            ([second, first], 0.0, 10, 1, [[0, 10], [10, 0]], 3),
+        ]:
+            binding = CircuitBinding(
+                circuits, values={theta: angle}, measurements=BasisMeasure(shots=shots)
+            )
+            batch = run(binding, device, provider_params=QuantinuumParams(level))
+            assert [result.counts for result in batch] == expected_counts
+            assert compile_batch.call_count == compilation_count
+
+
+def test_local_tket_compilation_isolates_statevector_backends():
+    from pytket.extensions.qiskit.backends.aer import AerStateBackend
+    from pytket.extensions.qulacs.backends.qulacs_backend import QulacsBackend
+
+    theta = Symbol("tket_state_cache_theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    params = QuantinuumParams(1)
+
+    with (
+        patch.object(
+            AerStateBackend,
+            "get_compiled_circuits",
+            autospec=True,
+            side_effect=AerStateBackend.get_compiled_circuits,
+        ) as compile_aer,
+        patch.object(
+            QulacsBackend,
+            "get_compiled_circuits",
+            autospec=True,
+            side_effect=QulacsBackend.get_compiled_circuits,
+        ) as compile_qulacs,
+    ):
+        for device in [
+            QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
+            QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
+        ]:
+            for angle, expected in [(0.0, [1, 0]), (np.pi, [0, 1])]:
+                binding = CircuitBinding(circuit, values={theta: angle})
+                batch = run(binding, device, provider_params=params)
+                assert batch.results[0].amplitudes == pytest.approx(expected)
+        assert compile_aer.call_count == compile_qulacs.call_count == 1
+
+
+@pytest.mark.parametrize("shots", [0, 20])
+def test_local_tket_compilation_uses_current_observables(shots: int):
+    from pytket.extensions.qiskit.backends.aer import AerBackend
+
+    theta = Symbol(f"tket_observable_cache_theta_{shots}")
+    circuit = QCircuit([Ry(theta, 0)])
+    device = QUANTINUUMDevice.TKET_AER_SIMULATOR
+    params = QuantinuumParams(2)
+
+    with patch.object(
+        AerBackend,
+        "get_compiled_circuits",
+        autospec=True,
+        side_effect=AerBackend.get_compiled_circuits,
+    ) as compile_batch:
+        for observable, angles in [(pZ, [np.pi, 0.0]), (pX, [-np.pi / 2, np.pi / 2])]:
+            binding = CircuitBinding(
+                circuit,
+                values=[{theta: angle} for angle in angles],
+                measurements=ExpectationMeasure(Observable(observable), shots=shots),
+            )
+            batch = run(binding, device, provider_params=params)
+            assert [result.expectation_values for result in batch] == pytest.approx(
+                [-1.0, 1.0]
+            )
+            assert [result.shots for result in batch] == [shots, shots]
+        symbolic_compilations = [
+            call
+            for call in compile_batch.call_args_list
+            if call.kwargs.get("allow_symbolic", False)
+        ]
+        assert len(symbolic_compilations) == 1
+
+
 def test_local_tket_binding_handles_compilation_error():
     binding = CircuitBinding(
         QCircuit([X(0)]),

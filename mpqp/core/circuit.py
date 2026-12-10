@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from qat.core.wrappers.circuit import Circuit as myQLM_Circuit
     from qiskit.circuit import QuantumCircuit
     from qiskit.providers.backend import BackendV2
+    from qiskit_aer import AerSimulator
     from sympy import Expr
 
     from mpqp.core._keys import ObjectKey
@@ -2376,6 +2377,49 @@ class QCircuit:
         prepared = self.transpiled_for_device(device)
         return self._transpilation_templates.get(device, prepared)
 
+    def _transpile_noisy_aer(
+        self, device: IBMDevice, backend: Optional["AerSimulator"] = None
+    ) -> tuple["QuantumCircuit", "AerSimulator"]:
+        """Return the prepared circuit and a simulator with its noise model."""
+        from qiskit import QuantumCircuit
+        from qiskit_aer import AerSimulator
+
+        from mpqp.execution.providers.ibm import generate_qiskit_noise_model
+
+        self._validate_transpilation()
+        prepared = self.transpiled_circuit.get(device)
+        circuit = self
+        if prepared is not None:
+            noise_model = self.transpiled_noise_model
+            if noise_model is None:
+                raise InstructionParsingError(
+                    "transpiled_noise_model is not initialized"
+                )
+        else:
+            if any(
+                isinstance(measurement, ExpectationMeasure)
+                for measurement in self.measurements
+            ):
+                from mpqp.execution.runner import generate_job
+
+                adjusted = generate_job(self, device).circuit
+                assert isinstance(adjusted, QCircuit)
+                circuit = adjusted
+            noise_model, circuit = generate_qiskit_noise_model(circuit)
+
+        if backend is None:
+            backend = AerSimulator(method=device.value, noise_model=noise_model)
+        else:
+            backend.set_options(noise_model=noise_model)
+
+        if prepared is None:
+            prepared = circuit.to_other_device(device, backend_sim=backend)
+            self.transpiled_circuit[device] = prepared
+            self.transpiled_noise_model = noise_model
+            self._validate_transpilation()
+        assert isinstance(prepared, QuantumCircuit)
+        return prepared, backend
+
     def transpiled_for_device(
         self,
         device: AvailableDevice,
@@ -2413,6 +2457,9 @@ class QCircuit:
             return self.transpiled_circuit[device]
         from mpqp.execution.devices import AWSDevice, IBMDevice
 
+        if self.is_noisy and isinstance(device, IBMDevice) and not device.is_remote():
+            return self._transpile_noisy_aer(device)[0]
+
         circuit = self
         has_observable = any(
             isinstance(measurement, ExpectationMeasure)
@@ -2425,27 +2472,11 @@ class QCircuit:
             assert isinstance(prepared_job.circuit, QCircuit)
             circuit = prepared_job.circuit
 
-        if self.is_noisy and isinstance(device, IBMDevice) and not device.is_remote():
-            from qiskit_aer import AerSimulator
-
-            from mpqp.execution.providers.ibm import generate_qiskit_noise_model
-
-            noise_model, circuit = generate_qiskit_noise_model(circuit)
-            self.transpiled_noise_model = noise_model
-            backend = AerSimulator(
-                method=device.value,
-                noise_model=noise_model,
-            )
-            self.transpiled_circuit[device] = circuit.to_other_device(
-                device,
-                backend_sim=backend,
-            )
-        else:
-            self.transpiled_circuit[device] = circuit.to_other_device(
-                device,
-                skip_pre_measure=has_observable and isinstance(device, AWSDevice),
-                backend_sim=backend_sim,
-            )
+        self.transpiled_circuit[device] = circuit.to_other_device(
+            device,
+            skip_pre_measure=has_observable and isinstance(device, AWSDevice),
+            backend_sim=backend_sim,
+        )
         prepared = self.transpiled_circuit[device]
         self._validate_transpilation()
         return prepared

@@ -231,6 +231,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         *,
         transpile: bool = True,
         resolved: "list[BindingExecution] | None" = None,
+        translated: "dict[int, QuantumCircuit] | None" = None,
     ) -> "list[tuple[EstimatorPubLike, list[ExecutionContext]]]":
         """Group binding executions into estimator inputs and result contexts.
 
@@ -242,6 +243,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
                 perform their own compilation.
             resolved: Executions already resolved for this run. When omitted,
                 the binding is resolved during translation.
+            translated: Circuits already prepared for these executions, by object ID.
 
         Returns:
             Estimator inputs paired with their ordered execution contexts.
@@ -264,11 +266,12 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.tools.binding_utils import translate_binding_circuits
 
         is_fake_backend = isinstance(device, StaticIBMSimulatedDevice)
-        translated_circuits = (
-            translate_binding_circuits(binding, device)
-            if transpile and not is_fake_backend
-            else {}
-        )
+        if translated is None:
+            translated = (
+                translate_binding_circuits(binding, device)
+                if transpile and not is_fake_backend
+                else {}
+            )
 
         grouped = {}
         for index, (c, values, measure) in enumerate(unrolled):
@@ -295,7 +298,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
                 assert isinstance(executable, QCircuit)
                 q_c = executable.to_other_device(device)
             else:
-                q_c = translated_circuits.get(id(circuit))
+                q_c = translated.get(id(circuit))
             if q_c is None:
                 raise ValueError(
                     f"Circuit with id {id(circuit)} wasn't found in the binding, please contact the maintainers of this library."

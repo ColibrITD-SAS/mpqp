@@ -276,7 +276,6 @@ class CircuitBinding:
         else:
             parameters = None
 
-        self.transpiled_noise_model = None
         self.noises = noises
         self.shots = shots
         self._translated_circuits = None

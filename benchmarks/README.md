@@ -63,6 +63,13 @@ pytest-benchmark compare --histogram=.benchmarks/reports/benchmark-histogram
 The standard `python -m pytest` command continues to run only the functional tests
 in `tests/`.
 
+## Repeated local TKET batches
+
+With the Quantinuum extra installed, set `OMP_NUM_THREADS=1` and run
+`python -m benchmarks.tket_binding`. The benchmark measures backend creation,
+compilation and complete batch latency for four parameter sets. It checks counts
+or state vectors against an uncached run on each of the three local simulators.
+
 ## Local VQA sampling with Aer
 
 Run each configuration in a fresh process. The benchmark reports median sampling

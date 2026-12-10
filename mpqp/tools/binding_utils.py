@@ -184,6 +184,8 @@ def __translate_binding_circuits(
                     result.update({id(circuit): translated_circuit})
                 elif isinstance(device, IBMDevice):
                     if cb.is_noisy:
+                        from qiskit_aer import AerSimulator
+
                         from mpqp.execution.providers.ibm import (
                             generate_qiskit_noise_model,
                         )
@@ -191,15 +193,14 @@ def __translate_binding_circuits(
                         nm, modified_circuit = generate_qiskit_noise_model(
                             circuit, noises=cb.noises
                         )
-                        if cb.transpiled_noise_model is None:
-                            cb.transpiled_noise_model = (  # pyright: ignore[reportAttributeAccessIssue]
-                                nm
-                            )
-
                         translated_circuit = modified_circuit.to_other_device(
                             device,
                             skip_pre_measure=skip_pre_measure,
-                            backend_sim=backend_sim,
+                            backend_sim=(
+                                backend_sim
+                                if device.is_remote()
+                                else AerSimulator(method=device.value, noise_model=nm)
+                            ),
                         )
                     else:
                         circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import math
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterable
 from numbers import Complex
+from threading import Lock
 from typing import TYPE_CHECKING, Optional, TypeVar
 from warnings import warn
 
@@ -306,6 +308,56 @@ def _symbolic_compilation_options(
     return {}
 
 
+_local_tket_compilations: OrderedDict[
+    tuple[QUANTINUUMDevice, int, bool, tuple[str, ...]], list["tket_Circuit"]
+] = OrderedDict()
+_local_tket_compilations_lock = Lock()
+
+
+def _tket_compilation_key(circuit: "tket_Circuit") -> str:
+    data = circuit.to_dict()
+    if circuit.name is not None:
+        data["name"] = ""
+    return json.dumps(data, sort_keys=True)
+
+
+def _compile_local_tket_binding(
+    backend: "Backend",
+    device: QUANTINUUMDevice,
+    circuits: list["tket_Circuit"],
+    optimisation_level: int,
+) -> list["tket_Circuit"]:
+    options = _symbolic_compilation_options(device, circuits)
+    # Level 0 is cheap. Level 3 can emit warnings and uses a timed search.
+    if optimisation_level not in (1, 2):
+        return backend.get_compiled_circuits(
+            circuits, optimisation_level=optimisation_level, **options
+        )
+
+    key = (
+        device,
+        optimisation_level,
+        options.get("allow_symbolic", False),
+        tuple(_tket_compilation_key(circuit) for circuit in circuits),
+    )
+    with _local_tket_compilations_lock:
+        cached = _local_tket_compilations.get(key)
+        if cached is not None:
+            _local_tket_compilations.move_to_end(key)
+            return cached
+
+    compiled = backend.get_compiled_circuits(
+        circuits, optimisation_level=optimisation_level, **options
+    )
+    if len(compiled) == len(circuits):
+        with _local_tket_compilations_lock:
+            _local_tket_compilations[key] = compiled
+            _local_tket_compilations.move_to_end(key)
+            if len(_local_tket_compilations) > 16:
+                _local_tket_compilations.popitem(last=False)
+    return compiled
+
+
 def run_tket_local(
     job: Job, quantinuum_params: Optional[QuantinuumParams] = None
 ) -> Result:
@@ -410,13 +462,11 @@ def run_tket_circuit_binding(
         for execution_context in execution_contexts:
             check_job_compatibility(execution_context.job)
 
-        compiled_circuits = backend.get_compiled_circuits(
+        compiled_circuits = _compile_local_tket_binding(
+            backend,
+            job.device,
             provider_circuits,
-            optimisation_level=optimisation_level,
-            **_symbolic_compilation_options(
-                job.device,
-                provider_circuits,
-            ),
+            optimisation_level,
         )
         if len(compiled_circuits) != len(translated_executions):
             raise RuntimeError(
@@ -427,23 +477,19 @@ def run_tket_circuit_binding(
 
         from mpqp.translation.tket import bind_tket_parameters
 
-        bound_executions = sorted(
-            [
-                (
-                    bind_tket_parameters(
-                        compiled_circuit,
-                        execution_context.job.values,
-                    ),
-                    execution_context,
+        bound_executions = []
+        for compiled_circuit, translated_execution in zip(
+            compiled_circuits, translated_executions
+        ):
+            name = translated_execution.circuit.name
+            for execution_context in translated_execution.contexts:
+                bound_circuit = bind_tket_parameters(
+                    compiled_circuit, execution_context.job.values
                 )
-                for compiled_circuit, translated_execution in zip(
-                    compiled_circuits,
-                    translated_executions,
-                )
-                for execution_context in translated_execution.contexts
-            ],
-            key=lambda execution: execution[1].index,
-        )
+                if name is not None:
+                    bound_circuit.name = name
+                bound_executions.append((bound_circuit, execution_context))
+        bound_executions.sort(key=lambda execution: execution[1].index)
         job.status = JobStatus.RUNNING
 
         indexed_results: list[tuple[int, Result]] = []

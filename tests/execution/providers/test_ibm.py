@@ -45,7 +45,121 @@ from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.runner import generate_job
 from mpqp.gates import *
 from mpqp.measures import *
+from mpqp.noise import AmplitudeDamping
 from mpqp.tools.errors import DeviceJobIncompatibleError, IBMRemoteExecutionError
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("mode", ["sample", "finite", "exact"])
+def test_noisy_aer_reuses_one_backend_for_preparation_and_execution(
+    monkeypatch: pytest.MonkeyPatch, batched: bool, mode: str
+) -> None:
+    created: list[AerSimulator] = []
+    prepared: list[AerSimulator] = []
+    executed: list[AerSimulator] = []
+    original_init = AerSimulator.__init__
+    original_prepare = QCircuit.to_other_device
+    original_run = AerSimulator.run
+    device = IBMDevice.AER_SIMULATOR_DENSITY_MATRIX
+
+    def track_init(backend: AerSimulator, *args: Any, **kwargs: Any) -> None:
+        original_init(backend, *args, **kwargs)
+        created.append(backend)
+
+    def track_prepare(circuit: QCircuit, *args: Any, **kwargs: Any):
+        backend = kwargs.get("backend_sim")
+        assert isinstance(backend, AerSimulator)
+        assert backend.options.method == device.value
+        assert backend.options.noise_model.noise_instructions == ["ry"]
+        assert backend.options.noise_model.noise_qubits == [noisy_target]
+        prepared.append(backend)
+        return original_prepare(circuit, *args, **kwargs)
+
+    def track_run(backend: AerSimulator, *args: Any, **kwargs: Any):
+        assert backend.options.method == device.value
+        assert backend.options.noise_model.noise_instructions == ["ry"]
+        assert backend.options.noise_model.noise_qubits == [noisy_target]
+        executed.append(backend)
+        return original_run(backend, *args, **kwargs)
+
+    theta = Symbol("theta")
+    measurement = (
+        BasisMeasure([0, 1], shots=64)
+        if mode == "sample"
+        else ExpectationMeasure(
+            Observable(np.diag([1, 1, -1, -1])),
+            shots=0 if mode == "exact" else 64,
+        )
+    )
+    noise = AmplitudeDamping(1.0, targets=[0], gates=[Ry])
+    circuit = QCircuit([Ry(theta if batched else np.pi, 0), Ry(np.pi, 1)])
+    executable: QCircuit | CircuitBinding
+    if batched:
+        executable = CircuitBinding(
+            circuit,
+            values=[{theta: np.pi}, {theta: -np.pi}],
+            measurements=measurement,
+            noises=[noise],
+        )
+    else:
+        circuit.add([measurement, noise])
+        executable = circuit
+    assert (executable.noises or [])[0] is noise
+
+    monkeypatch.setattr(AerSimulator, "__init__", track_init)
+    monkeypatch.setattr(QCircuit, "to_other_device", track_prepare)
+    monkeypatch.setattr(AerSimulator, "run", track_run)
+
+    for noisy_target in (0, 1, 0):
+        noise.targets[:] = [noisy_target]
+        batch = run(executable, device)
+        results = batch.results if isinstance(batch, BatchResult) else [batch]
+        assert len(results) == (2 if batched else 1)
+        for result in results:
+            if mode == "sample":
+                assert result.counts == (
+                    [0, 0, 64, 0] if noisy_target else [0, 64, 0, 0]
+                )
+            else:
+                assert result.expectation_values == pytest.approx(1 - 2 * noisy_target)
+        assert len(created) == 1
+        assert prepared == created
+        assert executed
+        if mode != "finite":
+            assert all(backend is created[0] for backend in executed)
+        created.clear()
+        prepared.clear()
+        executed.clear()
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("observable", [False, True])
+def test_noisy_aer_binding_keeps_circuit_specific_noise_models_in_order(
+    observable: bool,
+) -> None:
+    ry = QCircuit([Ry(np.pi, 0), X(1)])
+    x = QCircuit([X(0), X(1)])
+    measurement = (
+        ExpectationMeasure(Observable(np.diag([1, 1, -1, -1])), shots=0)
+        if observable
+        else BasisMeasure([0, 1], shots=64)
+    )
+    binding = CircuitBinding(
+        [ry, x, ry],
+        measurements=measurement,
+        noises=[AmplitudeDamping(1.0, targets=[0])],
+    )
+
+    results = run(binding, IBMDevice.AER_SIMULATOR_DENSITY_MATRIX)
+
+    assert [result.input_circuit for result in results] == [ry, x, ry]
+    if observable:
+        assert [result.expectation_values for result in results] == pytest.approx(
+            [1] * 3
+        )
+    else:
+        assert [result.counts for result in results] == [[0, 64, 0, 0]] * 3
 
 
 @pytest.mark.provider("qiskit")
