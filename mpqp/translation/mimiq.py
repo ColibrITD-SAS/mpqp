@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING
 
 from mpqp.core.instruction import Barrier, BasisMeasure, Breakpoint, Measure
 from mpqp.core.instruction.gates import ControlledGate, Gate
-from mpqp.core.instruction.gates.gate_decomposition import resolve_gate
-from mpqp.core.instruction.gates.native_gates import NATIVE_GATES, NativeGate
-from mpqp.core.languages import Language
+from mpqp.translation.adapters import GateTranslationAdapter, resolve_adapter_gate
+from mpqp.translation.adapters.mimiq import MimiqGateAdapter
 
 if TYPE_CHECKING:
     from mimiqcircuits import Circuit
+    from mimiqcircuits import Gate as MimiqGate
 
     from mpqp.core.circuit import QCircuit
 
@@ -21,41 +21,17 @@ __all__ = ["mpqp_to_mimiq"]
 
 def get_mimiq_gate_set() -> set[type[Gate]]:
     """Return native gate types with an explicit MIMIQ representation."""
-    supported: set[type[Gate]] = set()
-    for gate_type in NATIVE_GATES:
-        if issubclass(gate_type, ControlledGate):
-            supported.add(gate_type)
-            continue
-        try:
-            gate_type.mimiq_gate
-        except NotImplementedError:
-            continue
-        supported.add(gate_type)
-    return supported
+    return set(MimiqGateAdapter().gate_set)
 
 
-def _push_gate(circuit: Circuit, gate: Gate, gate_set: set[type[Gate]]) -> None:
-    from mimiqcircuits import Gate as MimiqGate
-
-    if isinstance(gate, NativeGate) and type(gate) not in gate_set:
-        try:
-            gate.mimiq_gate
-        except NotImplementedError:
-            pass
-        else:
-            gate_set = gate_set | {type(gate)}
-    # Keep controls separate from targets and retain native controlled operations.
-    instructions = (
-        (gate,) if isinstance(gate, ControlledGate) else resolve_gate(gate, gate_set)
-    )
-    for instruction in instructions:
+def _push_gate(
+    circuit: Circuit, gate: Gate, adapter: GateTranslationAdapter[MimiqGate]
+) -> None:
+    for instruction in resolve_adapter_gate(gate, adapter):
         targets = list(instruction.targets)
         if isinstance(instruction, ControlledGate):
             targets = list(instruction.controls) + targets
-        operation = instruction.to_other_language(Language.MIMIQ)
-        if not isinstance(operation, MimiqGate):
-            raise TypeError('Expected gate translation to return a MIMIQ gate.')
-        circuit.push(operation, *targets)
+        circuit.push(adapter.translate_gate(instruction), *targets)
 
 
 def mpqp_to_mimiq(
@@ -101,12 +77,12 @@ def mpqp_to_mimiq(
             'MPQP noise translation to MIMIQ is not supported yet.'
         )
     translated = mc.Circuit()
-    gate_set = get_mimiq_gate_set()
+    adapter = MimiqGateAdapter()
     for instruction in circuit.instructions:
         if isinstance(instruction, (Measure, Breakpoint)):
             continue
         if isinstance(instruction, Gate):
-            _push_gate(translated, instruction, gate_set)
+            _push_gate(translated, instruction, adapter)
         elif isinstance(instruction, Barrier):
             targets = instruction.targets or list(range(circuit.nb_qubits))
             translated.push(mc.Barrier(len(targets)), *targets)
@@ -124,7 +100,7 @@ def mpqp_to_mimiq(
     for measurement in circuit.measurements:
         if not skip_pre_measure:
             for gate in measurement.pre_measure:
-                _push_gate(translated, gate, gate_set)
+                _push_gate(translated, gate, adapter)
         if not skip_measurements:
             if not isinstance(measurement, BasisMeasure):
                 raise NotImplementedError('MIMIQ currently supports BasisMeasure only.')
