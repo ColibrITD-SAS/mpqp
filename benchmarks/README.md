@@ -111,17 +111,24 @@ and `MKL_NUM_THREADS` set to `1`.
 ```bash
 python -m benchmarks.sampled_basis_aer --qubits 12
 python -m benchmarks.sampled_basis_aer --qubits 14
+python -m benchmarks.sampled_basis_aer --qubits 14 --sparse
 ```
 
 The circuit flips qubit 0 and measures all qubits for 128 shots. The benchmark
 checks the deterministic counts and retrieves the result by circuit from a
-`BatchResult`. Peak resident memory includes imports and the first Aer call.
+`BatchResult`. The `--sparse` run reads `Result.sparse_counts` alone. Peak
+resident memory includes imports and the first Aer call.
 
 On Windows with Python 3.13 and Aer 0.17.2, the eager baseline at `a1226083` used
 1,117 MiB at 12 qubits. Its 14-qubit run was stopped after crossing the 1.5 GiB
 measurement limit. With lazy basis vectors, the 12- and 14-qubit runs peaked at
 322 and 323 MiB. At 14 qubits, construction and result lookup each took less
 than 1 ms, and the first sampling call took 2.28 s.
+
+On the same 14-qubit workload, a Windows run with Python 3.13.18 and Aer
+0.17.2 peaked at 327.0 MiB before lazy SAMPLE counts, 324.7 MiB with dense
+count access, and 325.7 MiB with sparse count access. The process peaks are
+within 2.3 MiB of each other.
 
 ## CMA-ES restarts under an evaluation cap
 

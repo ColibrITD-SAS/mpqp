@@ -23,9 +23,11 @@ from mpqp import (
     Rx,
     Sample,
     StateVector,
+    X,
     run,
 )
 from mpqp.execution.devices import AvailableDevice
+from mpqp.tools.errors import ResultAttributeError
 
 
 @pytest.mark.parametrize("expectation", [False, True])
@@ -45,8 +47,72 @@ def test_single_binding_result_preserves_measurement(expectation: bool):
     assert result.job.measure is binding.measurements[0]
     if expectation:
         assert result.expectation_values == 1.0
+        with pytest.raises(ResultAttributeError):
+            _ = result.sparse_counts
     else:
         assert result.counts == [16, 0]
+
+
+def test_sparse_counts_for_wide_sample_result():
+    width = 65
+    circuit = QCircuit([BasisMeasure(shots=16)], nb_qubits=width)
+    job = Job(JobType.SAMPLE, circuit, IBMDevice.AER_SIMULATOR)
+    outcome = 1 << (width - 1)
+
+    result = Result(job, [Sample(width, index=outcome, count=16)], shots=16)
+
+    assert result.sparse_counts == {outcome: 16}
+    assert result.samples[0].probability == 1
+
+
+def test_sample_count_and_probability_mutation():
+    circuit = QCircuit([BasisMeasure(shots=8)], nb_qubits=2)
+    job = Job(JobType.SAMPLE, circuit, IBMDevice.AER_SIMULATOR)
+    sample = Sample(2, index=2, count=8)
+    result = Result(job, [sample], shots=8)
+
+    result.sparse_counts.clear()
+    sample.count = 4
+    sample.probability = 0.5
+    assert result.sparse_counts == {2: 8}
+
+    counts = result.counts
+    assert counts == [0, 0, 8, 0]
+    counts[1:3] = [5, 0]
+    assert result.counts is counts
+    assert result.sparse_counts == {1: 5}
+    assert sample.count == 4
+
+    probabilities = result.probabilities
+    probabilities[2] = 0
+    np.testing.assert_array_equal(result.probabilities, [0, 0, 1, 0])
+
+
+def test_sample_counts_from_probabilities():
+    circuit = QCircuit([BasisMeasure(shots=8)], nb_qubits=2)
+    job = Job(JobType.SAMPLE, circuit, IBMDevice.AER_SIMULATOR)
+    result = Result(
+        job,
+        [Sample(2, index=3, probability=0.9375), Sample(2, index=1, probability=0.0625)],
+        shots=8,
+    )
+
+    assert result.sparse_counts == {3: 8}
+    assert result.counts == [0, 0, 0, 8]
+    assert [sample.count for sample in result.samples] == [0, 8]
+    np.testing.assert_array_equal(result.probabilities, [0, 0.0625, 0, 0.9375])
+
+
+@pytest.mark.provider("qiskit")
+def test_sparse_counts_use_mpqp_bit_order_for_partial_measurement():
+    circuit = QCircuit([X(0), BasisMeasure([0, 2], shots=16)], nb_qubits=3)
+
+    result = run(circuit, IBMDevice.AER_SIMULATOR)
+
+    assert isinstance(result, Result)
+    assert result.sparse_counts == {2: 16}
+    assert result.counts == [0, 0, 16, 0]
+    assert result.samples[0].bin_str == "10"
 
 
 @pytest.mark.parametrize(

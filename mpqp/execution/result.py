@@ -7,11 +7,9 @@ The job type affects the data contained in the :class:`Result`. For a given
 - for a job type ``STATE_VECTOR`` you can retrieve the :class:`StateVector` from
   ``result.state_vector``. If you want to directly get the amplitudes of your
   state vector, you can reach for ``result.amplitudes``;
-- for a job type ``SAMPLE`` you can retrieve the list of :class:`Sample` from
-  ``result.samples``. For a ``SAMPLE`` job type, you might be interested in
-  results packed in a different shape than a list of :class:`Sample`, even
-  though you could rebuild them from said list, we also provide a few shorthands
-  like ``result.probabilities`` and ``result.counts``;
+- for a job type ``SAMPLE`` you can retrieve ``result.samples`` or use
+  ``result.sparse_counts`` for nonzero counts by outcome index. The
+  ``result.counts`` and ``result.probabilities`` properties give dense results;
 - for a job type ``OBSERVABLE`` you can retrieve the expectation value (a
   ``float``) from ``result.expectation_value``.
 
@@ -26,6 +24,7 @@ import random
 from collections.abc import Iterator
 from copy import copy, deepcopy
 from numbers import Complex
+from operator import index
 from typing import TYPE_CHECKING, Any, Optional, Union, overload
 
 import numpy as np
@@ -363,8 +362,11 @@ class Result:
         self._expectation_values = None
         self._state_vector = None
         self._probabilities = None
-        self._counts = None
+        self._counts: dict[int, int] | list[int] | None = None
         self._samples = None
+        self._sample_size: int | None = None
+        self._sample_probabilities: dict[int, np.float64] = {}
+        self._unobserved_probability = 0.0
         self.shots = shots
         """See parameter description."""
         self.error = errors
@@ -433,39 +435,50 @@ class Result:
                 nb_qubits = self.job.circuit.nb_qubits
             shots = self.job.measure.shots
             self._samples = data
-            is_counts = all([sample.count is not None for sample in data])
-            is_probas = all([sample.probability is not None for sample in data])
-            if is_probas:
-                probas = [0.0] * (2**nb_qubits)
-                for sample in data:
-                    probas[sample.index] = sample.probability
-                self._probabilities = np.array(probas, dtype=float)
-
-                if not is_counts:
-                    counts = [
-                        int(count) for count in np.round(shots * self._probabilities)
-                    ]
-                    self._counts = counts
-                    for sample in self._samples:
-                        sample.count = self._counts[sample.index]
-            if is_counts:
-                counts: list[int] = [0] * (2**nb_qubits)
-                for sample in data:
-                    if TYPE_CHECKING:
-                        assert sample.count is not None
-                    counts[sample.index] = sample.count
-                self._counts = counts
-                assert shots != 0
-                if not is_probas:
-                    self._probabilities = np.array(counts, dtype=float) / self.shots
-                    for sample in self._samples:
-                        sample.probability = self._probabilities[sample.index]
-            elif not is_probas:
+            has_counts = all(sample.count is not None for sample in data)
+            has_probabilities = all(sample.probability is not None for sample in data)
+            if not (has_counts or has_probabilities):
                 raise ValueError(
                     f"For {JobType.SAMPLE.name} jobs, all samples must contain"
                     " either `count` or `probability` (and the non-None "
                     "attribute amongst the two must be the same in all samples)."
                 )
+
+            size = self._sample_size = 2**nb_qubits
+            indices: list[int] = []
+            counts: dict[int, int] = {}
+            probabilities = self._sample_probabilities
+            for sample in data:
+                outcome = index(sample.index)
+                if not -size <= outcome < size:
+                    raise IndexError(f"Sample index {outcome} out of range")
+                outcome %= size
+                indices.append(outcome)
+                if has_counts:
+                    assert sample.count is not None
+                    counts[outcome] = sample.count
+                if has_probabilities:
+                    assert sample.probability is not None
+                    probabilities[outcome] = np.float64(sample.probability)
+
+            if has_counts:
+                assert shots != 0
+                if not has_probabilities:
+                    if self.shots == 0:
+                        self._unobserved_probability = np.nan
+                    outcomes = np.array(list(counts.values()), dtype=np.float64)
+                    probabilities.update(zip(counts, outcomes / self.shots))
+                    for sample, outcome in zip(data, indices):
+                        sample.probability = probabilities[outcome]
+            else:
+                counts = {
+                    outcome: int(np.rint(shots * probability))
+                    for outcome, probability in probabilities.items()
+                }
+                for sample, outcome in zip(data, indices):
+                    sample.count = counts[outcome]
+
+            self._counts = {outcome: n for outcome, n in counts.items() if n}
             self.samples.sort(key=lambda sample: sample.bin_str)
         else:
             raise ValueError(f"{job.job_type} not handled")
@@ -550,7 +563,7 @@ class Result:
 
     @property
     def probabilities(self) -> npt.NDArray[np.float64]:
-        """Get the list of probabilities associated with this result"""
+        """Return a dense copy of the outcome probabilities in index order."""
         if self.job.job_type not in (JobType.SAMPLE, JobType.STATE_VECTOR):
             from mpqp.tools.errors import result_error_message
 
@@ -559,13 +572,20 @@ class Result:
                 " type SAMPLE or STATE_VECTOR\n"
                 + result_error_message(self.job.job_type)
             )
+        if self._sample_size is not None:
+            probabilities = np.full(
+                self._sample_size, self._unobserved_probability, dtype=np.float64
+            )
+            for outcome, probability in self._sample_probabilities.items():
+                probabilities[outcome] = probability
+            return probabilities
         if TYPE_CHECKING:
             assert self._probabilities is not None
         return self._probabilities.astype(np.float64)
 
     @property
     def counts(self) -> list[int]:
-        """Get the list of counts for each sample of the experiment"""
+        """Return the shared, mutable dense list of SAMPLE counts by outcome index."""
         if self.job.job_type != JobType.SAMPLE:
             from mpqp.tools.errors import result_error_message
 
@@ -574,9 +594,37 @@ class Result:
                 + result_error_message(self.job.job_type)
             )
 
+        stored = self._counts
+        if isinstance(stored, dict):
+            assert self._sample_size is not None
+            counts = [0] * self._sample_size
+            for outcome, count in stored.items():
+                counts[outcome] = count
+            if not isinstance(self._counts, list):
+                self._counts = counts
+            return self._counts
+
         if TYPE_CHECKING:
-            assert self._counts is not None
-        return self._counts
+            assert stored is not None
+        return stored
+
+    @property
+    def sparse_counts(self) -> dict[int, int]:
+        """Return a copy of nonzero SAMPLE counts keyed by dense outcome index.
+
+        The keys are the integer values of the binary outcomes in MPQP bit order.
+        Edits to ``counts`` are reflected here. Edits to ``samples`` or
+        ``probabilities`` are independent of the counts.
+
+        Raises:
+            ResultAttributeError: If the result has no SAMPLE data.
+        """
+        stored = self._counts
+        if self.job.job_type != JobType.SAMPLE or stored is None:
+            raise ResultAttributeError("Cannot get sparse counts without SAMPLE data")
+        if isinstance(stored, dict):
+            return stored.copy()
+        return {outcome: n for outcome, n in enumerate(stored) if n}
 
     def __str__(self):
         from mpqp import QCircuit
@@ -618,7 +666,7 @@ class Result:
             )
 
             return f"""{header}
-  Counts: {self._counts}
+  Counts: {self.counts}
   Probabilities: {clean_1D_array(self.probabilities)}
   Samples:
 {samples_str}
