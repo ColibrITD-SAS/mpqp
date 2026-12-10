@@ -33,6 +33,7 @@ from mpqp.tools.errors import (
 
 if TYPE_CHECKING:
     from qiskit import QuantumCircuit
+    from qiskit._accelerate.circuit import Parameter
     from qiskit.primitives import (
         EstimatorResult,
         PrimitiveResult,
@@ -836,6 +837,108 @@ def generate_qiskit_noise_model(
     return noise_model, modified_circuit
 
 
+def _run_aer_binding(
+    job: Job, binding: CircuitBinding, backend: AerSimulator
+) -> BatchResult:
+    """Run one Aer template per circuit and measurement configuration."""
+    from qiskit import ClassicalRegister, QuantumCircuit
+    from qiskit_aer import AerSimulator
+
+    from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
+    from mpqp.tools.binding_utils import (
+        create_binding_execution_circuit,
+        translate_binding_circuits,
+    )
+
+    device = job.device
+    assert isinstance(device, (IBMDevice, StaticIBMSimulatedDevice))
+    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+    groups: dict[tuple[int, int], list[ExecutionContext]] = {}
+    for index, (circuit, values, measurement) in enumerate(resolved):
+        contexts = groups.setdefault((id(circuit), id(measurement)), [])
+        if contexts:
+            measurement = contexts[0].job.measure
+        context = create_binding_execution_circuit(circuit, measurement)
+        contexts.append(
+            ExecutionContext(Job(job.job_type, context, device, values=values), index)
+        )
+
+    translated = {}
+    if isinstance(device, IBMDevice):
+        translated = translate_binding_circuits(binding, device, backend_sim=backend)
+        if binding.transpiled_noise_model is not None:
+            backend = AerSimulator(
+                method=device.value, noise_model=binding.transpiled_noise_model
+            )
+
+    templates: list[QuantumCircuit] = []
+    parameter_binds: list[dict[Parameter, list[float]]] = []
+    experiment_contexts: list[ExecutionContext] = []
+    for (circuit_id, _), contexts in groups.items():
+        context_job = contexts[0].job
+        assert isinstance(context_job.circuit, QCircuit)
+        if isinstance(device, StaticIBMSimulatedDevice):
+            template = context_job.circuit.to_other_device(device, backend_sim=backend)
+            assert isinstance(template, QuantumCircuit)
+        else:
+            unmeasured = translated[circuit_id]
+            assert isinstance(unmeasured, QuantumCircuit)
+            template = unmeasured.copy()
+            if job.job_type == JobType.STATE_VECTOR:
+                template.save_statevector()  # pyright: ignore[reportAttributeAccessIssue]
+            else:
+                measure = context_job.measure
+                assert isinstance(measure, BasisMeasure)
+                assert measure.c_targets is not None
+                extra_bits = context_job.circuit.nb_cbits - template.num_clbits
+                if extra_bits > 0:
+                    template.add_register(ClassicalRegister(extra_bits))
+                for pre_measure in measure.pre_measure:
+                    template.append(
+                        pre_measure.to_other_language(Language.QISKIT),
+                        list(reversed(pre_measure.targets)),
+                    )
+                template.measure(measure.targets, measure.c_targets)
+
+        parameters = list(template.parameters)
+        if not parameters:
+            templates.extend([template] * len(contexts))
+            parameter_binds.extend({} for _ in contexts)
+        else:
+            binds: dict[Parameter, list[float]] = {p: [] for p in parameters}
+            for execution in contexts:
+                values = {str(k): v for k, v in (execution.job.values or {}).items()}
+                for parameter, column in binds.items():
+                    if parameter.name not in values:
+                        raise ValueError(f"Missing Aer parameter: {parameter.name}")
+                    value = values[parameter.name]
+                    if not isinstance(value, Real):
+                        raise ValueError("Aer parameters must be real numbers.")
+                    column.append(float(value))
+            templates.append(template)
+            parameter_binds.append(binds)
+        experiment_contexts.extend(contexts)
+
+    shots = 0 if job.job_type == JobType.STATE_VECTOR else binding.shots
+    job.status = JobStatus.RUNNING
+    simulation = backend.run(
+        templates,
+        shots=1024 if shots is None else shots,
+        parameter_binds=parameter_binds if any(parameter_binds) else None,
+    )
+    job.id = simulation.job_id()
+    raw_result = simulation.result()
+    ordered: dict[int, Result] = {}
+    for index, context in enumerate(experiment_contexts):
+        context.job.id = job.id
+        result = extract_result(raw_result, context.job, device, experiment_index=index)
+        if not isinstance(result, Result):
+            raise TypeError("A single IBM experiment must return a Result.")
+        ordered[context.index] = result
+    job.status = JobStatus.DONE
+    return BatchResult([ordered[index] for index in range(len(resolved))])
+
+
 def run_aer(job: Job) -> Result | BatchResult:
     """Executes the job on the right AER local simulator precised in the job in
     parameter.
@@ -862,9 +965,6 @@ def run_aer(job: Job) -> Result | BatchResult:
 
     if isinstance(job.circuit, CircuitBinding):
         binding = job.circuit
-        resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
-        backend_sim = None
-
         if isinstance(job.device, StaticIBMSimulatedDevice):
             if binding.is_noisy:
                 warnings.warn(
@@ -878,6 +978,9 @@ def run_aer(job: Job) -> Result | BatchResult:
 
             from mpqp.translation.qiskit import circuitbinding_to_pubs
 
+            resolved = (
+                job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+            )
             pubs_with_context = circuitbinding_to_pubs(
                 binding, job.device, resolved=resolved
             )
@@ -899,96 +1002,7 @@ def run_aer(job: Job) -> Result | BatchResult:
                 shots=binding.shots,
             )
         elif job.job_type in (JobType.SAMPLE, JobType.STATE_VECTOR):
-            from mpqp.tools.binding_utils import (
-                create_binding_execution_circuit,
-                translate_binding_circuits,
-            )
-
-            unrolled_items = resolved
-            bound_circuits: list[QuantumCircuit] = []
-            context_jobs: list[Job] = []
-            translated_circuits = translate_binding_circuits(
-                binding, job.device, backend_sim=backend_sim
-            )
-            if (
-                not isinstance(job.device, StaticIBMSimulatedDevice)
-                and binding.transpiled_noise_model is not None
-            ):
-                backend_sim = AerSimulator(
-                    method=job.device.value,
-                    noise_model=binding.transpiled_noise_model,
-                )
-            for c, v, m in unrolled_items:
-                q_c = translated_circuits.get(id(c))
-                if q_c is None:
-                    raise ValueError(
-                        f"Couldn't find circuit with id:{id(c)} in the circuit binding, please report this bug to the maintainers of the library."
-                    )
-                if TYPE_CHECKING:
-                    assert isinstance(q_c, QuantumCircuit)
-
-                if v:
-                    normalized_values = {str(key): val for key, val in v.items()}
-                    b_c = q_c.assign_parameters(
-                        {p: normalized_values[p.name] for p in q_c.parameters}
-                    )
-                else:
-                    b_c = q_c.copy()
-
-                c_context = create_binding_execution_circuit(c, m)
-                if job.job_type == JobType.STATE_VECTOR:
-                    b_c.save_statevector()  # pyright: ignore[reportAttributeAccessIssue]
-                elif job.job_type == JobType.SAMPLE:
-                    measure = c_context.measurements[0]
-                    assert isinstance(measure, BasisMeasure)
-                    assert measure.c_targets is not None
-                    from qiskit.circuit import ClassicalRegister
-
-                    if b_c.num_clbits < c_context.nb_cbits:
-                        b_c.add_register(
-                            ClassicalRegister(c_context.nb_cbits - b_c.num_clbits)
-                        )
-                    for pre_measure in measure.pre_measure:
-                        qiskit_pre_measure = pre_measure.to_other_language(
-                            Language.QISKIT
-                        )
-                        b_c.append(
-                            qiskit_pre_measure,
-                            list(reversed(pre_measure.targets)),
-                            cargs=[],
-                        )
-                    b_c.append(
-                        measure.to_other_language(Language.QISKIT),
-                        [measure.targets],
-                        [measure.c_targets],
-                    )
-                bound_circuits.append(b_c)
-
-                context_jobs.append(Job(job.job_type, c_context, job.device, values=v))
-
-            job.status = JobStatus.RUNNING
-            if job.job_type == JobType.STATE_VECTOR:
-                job_sim = backend_sim.run(bound_circuits, shots=0)
-            else:
-                shots = binding.shots if binding.shots is not None else 1024
-                job_sim = backend_sim.run(bound_circuits, shots=shots)
-
-            job.id = job_sim.job_id()
-            result_sim = job_sim.result()
-            extracted_items: list[Result] = []
-            for i, context_job in enumerate(context_jobs):
-                context_job.id = job.id
-                extracted = extract_result(
-                    result=result_sim,
-                    job=context_job,
-                    device=job.device,
-                    experiment_index=i,
-                )
-                if not isinstance(extracted, Result):
-                    raise TypeError("A single IBM experiment must return a Result.")
-                extracted_items.append(extracted)
-            job.status = JobStatus.DONE
-            return BatchResult(extracted_items)
+            return _run_aer_binding(job, binding, backend_sim)
 
         raise ValueError(f"Job type {job.job_type} not handled in CircuitBinding.")
 

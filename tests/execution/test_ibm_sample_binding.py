@@ -1,20 +1,22 @@
 # pyright: reportPrivateUsage=false
-"""Exercise remote sampling bindings locally, without credentials or submission."""
+"""Exercise IBM bindings locally, without credentials or submission."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 import pytest
 from sympy import Symbol
 
 from mpqp import BasisMeasure, BindingMode, CircuitBinding, IBMDevice, QCircuit
+from mpqp.core._types import BindingParameters
 from mpqp.execution.job import ExecutionMode, Job, JobType
 from mpqp.execution.providers import ibm
 from mpqp.execution.runner import run
-from mpqp.gates import Ry, X
+from mpqp.execution.simulated_devices import IBMSimulatedDevice
+from mpqp.gates import P, Ry, X
 
 if TYPE_CHECKING:
     from qiskit import QuantumCircuit
@@ -22,6 +24,131 @@ if TYPE_CHECKING:
 
 
 pytestmark = pytest.mark.provider("qiskit")
+
+
+@pytest.mark.parametrize("shots", [0, 32])
+def test_aer_binding_preserves_interleaved_results(
+    monkeypatch: pytest.MonkeyPatch, shots: int
+) -> None:
+    from qiskit_aer import AerSimulator
+
+    theta = Symbol("theta")
+    variable = QCircuit([Ry(2 * theta, 0), P(theta, 0)])
+    fixed = QCircuit([X(0)])
+    measure = BasisMeasure(shots=shots) if shots else None
+    binding = CircuitBinding(
+        [variable, fixed, variable, variable],
+        values=[{theta: 0}, {}, {"theta": np.pi / 2}, {theta: 0}],
+        measurements=measure,
+        mode=BindingMode.ZIP,
+    )
+    submitted = []
+    original_run = AerSimulator.run
+
+    def record_run(
+        simulator: AerSimulator, circuits: list[QuantumCircuit], **options: Any
+    ):
+        submitted.append((circuits, options["parameter_binds"]))
+        return original_run(simulator, circuits, **options)
+
+    monkeypatch.setattr(AerSimulator, "run", record_run)
+    result = run(binding, IBMDevice.AER_SIMULATOR)
+    [(templates, parameter_binds)] = submitted
+    assert len(templates) == 2
+    assert [list(entry.values()) for entry in parameter_binds] == [
+        [[0, np.pi / 2, 0]],
+        [],
+    ]
+    assert [item.input_circuit is variable for item in result] == [
+        True,
+        False,
+        True,
+        True,
+    ]
+    expected = [[1, 0], [0, 1], [0, 1], [1, 0]]
+    if shots:
+        assert [item.counts for item in result] == [
+            [zero * shots, one * shots] for zero, one in expected
+        ]
+        assert result[0].job.measure is not result[2].job.measure
+        assert measure is not None and measure.targets == []
+    else:
+        expected_amplitudes = [[1, 0], [0, 1], [0, 1j], [1, 0]]
+        np.testing.assert_allclose(
+            [item.amplitudes for item in result], expected_amplitudes, atol=1e-12
+        )
+    assert variable.variables() == {theta}
+    assert variable.measurements == []
+
+
+def test_aer_binding_uses_the_selected_measurement() -> None:
+    from mpqp import HadamardBasis
+    from mpqp.gates import H
+
+    theta = Symbol("theta")
+    circuit = QCircuit([H(0), Ry(theta, 0), X(1)])
+    basis = HadamardBasis(2)
+    first = BasisMeasure([0, 1], c_targets=[1, 0], shots=32, basis=basis)
+    second = BasisMeasure([0, 1], shots=32, basis=basis)
+    binding = CircuitBinding(
+        circuit,
+        values=[{theta: 0}, {theta: 0}],
+        measurements=[first, second],
+        mode=BindingMode.ZIP,
+    )
+    result = run(binding, IBMDevice.AER_SIMULATOR)
+    assert result[0].counts[1] + result[0].counts[3] == 0
+    assert sum(result[1].counts[2:]) == 0
+
+
+def test_aer_binding_applies_noise_to_each_parameter_set() -> None:
+    from mpqp.noise import AmplitudeDamping
+
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    binding = CircuitBinding(
+        circuit,
+        values=[{theta: np.pi}, {theta: 0}],
+        measurements=BasisMeasure([0], shots=32),
+        noises=[AmplitudeDamping(1.0, targets=[0], gates=[Ry])],
+    )
+    result = run(binding, IBMDevice.AER_SIMULATOR)
+    assert [item.counts for item in result] == [[32, 0], [32, 0]]
+    assert circuit.noises == []
+
+
+def test_aer_binding_on_static_ibm_simulator(monkeypatch: pytest.MonkeyPatch) -> None:
+    from qiskit_aer import AerSimulator
+
+    from mpqp.noise import AmplitudeDamping
+    from mpqp.tools.errors import DeviceJobIncompatibleError
+
+    original_run = AerSimulator.run
+
+    def seeded_run(simulator: AerSimulator, *args: Any, **kwargs: Any):
+        assert getattr(simulator.options, "noise_model") is not None
+        return original_run(simulator, *args, seed_simulator=123, **kwargs)
+
+    monkeypatch.setattr(AerSimulator, "run", seeded_run)
+    theta = Symbol("theta")
+    circuit = QCircuit([Ry(theta, 0)])
+    values: list[BindingParameters] = [{theta: 0}, {theta: np.pi}]
+    device = IBMSimulatedDevice.FakeManilaV2
+    binding = CircuitBinding(
+        circuit,
+        values=values,
+        measurements=BasisMeasure([0], shots=1024),
+        noises=[AmplitudeDamping(1.0, targets=[0])],
+    )
+    with pytest.warns(UserWarning, match="NoiseModel are ignored"):
+        result = run(binding, device)
+    assert result[0].counts[0] > 900
+    assert result[1].counts[1] > 900
+
+    with pytest.raises(
+        DeviceJobIncompatibleError, match="Cannot reconstruct state vector"
+    ):
+        run(CircuitBinding(circuit, values=values), device)
 
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
