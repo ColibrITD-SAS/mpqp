@@ -272,6 +272,35 @@ OpenMP thread, median latency was 4.82 ms with reuse and 5.13 ms when replacing
 `_get_exact_aer_estimator` with its `__wrapped__` function. The circuit was
 warmed up first and both configurations used nine repetitions of 80 calls.
 
+### Runtime Estimator reuse with shots
+
+Run the warmed public `mpqp.run` path on noiseless Aer with fixed simulator
+seed and one simulation thread. The benchmark compares a new Runtime Estimator
+per call with one retained for the given workload. Both paths still prepare
+the MPQP job and read its result. Nine paired repetitions alternate the order
+of the two configurations and time 30 calls per configuration and repetition.
+The warm-up checks equality of the sampled expectation values.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 QISKIT_PARALLEL=FALSE \
+  python -m benchmarks.ibm_estimator_aer
+```
+
+On Windows with an Intel i7-1365U, Qiskit 2.3.1, Aer 0.17.2 and IBM Runtime
+0.43.1, the median timings were:
+
+| Workload | Construction | Share of fresh run | Fresh run | Reused run | Paired gain (range) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One `Ry(0.3)`, Z, 64 shots | 402 µs | 3.90% | 10.30 ms | 10.49 ms | −1.86% (−11.27% to +21.34%) |
+| Six qubits, 16 parameter points, three Pauli observables, 512 shots | 250 µs | 0.26% | 96.39 ms | 110.74 ms | −8.76% (−50.81% to +24.31%) |
+
+The paired gain is the median of `(fresh − reused) / fresh` across repeats.
+The timing spread spans both gains and losses. IBM Runtime 0.43.1 also creates
+the underlying Qiskit `BackendEstimatorV2` on each local submission, even with
+a retained Runtime Estimator. The sampled MPQP path continues to construct its
+Runtime Estimator per call given the small construction share and the absence
+of a consistent end-to-end gain.
+
 ## GitHub Actions workflow
 
 The `.github/workflows/benchmarks.yml` workflow can run:
