@@ -220,18 +220,23 @@ def main() -> None:
     )
     parser.add_argument("--field", choices=("F_0", "F_1"), default="F_0")
     parser.add_argument(
-        "--release", action="store_true", help="Release each statevector block immediately"
+        "--release",
+        action="store_true",
+        help="Release each statevector block immediately",
     )
     args = parser.parse_args()
-    if min(
-        args.batch,
-        args.points,
-        args.qubits,
-        args.layers,
-        args.repeat,
-        args.experiments,
-        args.threads,
-    ) < 1:
+    if (
+        min(
+            args.batch,
+            args.points,
+            args.qubits,
+            args.layers,
+            args.repeat,
+            args.experiments,
+            args.threads,
+        )
+        < 1
+    ):
         parser.error("Numeric arguments must be positive.")
     if args.experiments > args.threads:
         parser.error("Parallel experiments must fit within the thread budget.")
