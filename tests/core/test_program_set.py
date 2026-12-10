@@ -355,6 +355,49 @@ def test_native_weighted_observable_has_zero_variance_when_deterministic():
 
 
 @pytest.mark.provider("braket")
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mode", [None, BindingMode.PRODUCT, BindingMode.ZIP])
+def test_native_unequal_pauli_sums_keep_result_order(
+    reverse: bool, mode: BindingMode | None
+):
+    from mpqp.execution.runner import run
+
+    measurements = [
+        ExpectationMeasure(
+            Observable(2 * pZ @ pI + 3 * pI @ pZ), shots=100, optimize_measurement=False
+        ),
+        ExpectationMeasure(Observable(pZ @ pI), shots=100, optimize_measurement=False),
+    ]
+    expected_rows = [[-1.0, 1.0], [-5.0, -1.0]]
+    if reverse:
+        measurements.reverse()
+        expected_rows = [row[::-1] for row in expected_rows]
+    circuit = QCircuit([X(1)], nb_qubits=2)
+    if mode is not None:
+        circuit = QCircuit([Ry(t, 0), X(1)])
+    binding = CircuitBinding(
+        circuit,
+        values=None if mode is None else [{"t": 0.0}, {"t": np.pi}],
+        measurements=measurements,
+        mode=mode or BindingMode.PRODUCT,
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    # |01> and |11> give the weighted sum -1 and -5, and ZI = +1 and -1.
+    expected = (
+        expected_rows[0]
+        if mode is None
+        else (
+            [value for row in expected_rows for value in row]
+            if mode == BindingMode.PRODUCT
+            else [expected_rows[0][0], expected_rows[1][1]]
+        )
+    )
+    assert [r.expectation_values for r in result.results] == expected
+
+
+@pytest.mark.provider("braket")
 @pytest.mark.parametrize("optimized", [False, True])
 def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
     from mpqp.execution.runner import run
