@@ -142,31 +142,26 @@ def test_shared_measure_is_embedded_per_resolved_circuit(
     assert measurement == original
 
 
-@pytest.mark.provider("qiskit")
 def test_binding_measurement_with_empty_targets():
-    from qiskit import QuantumCircuit
-
-    from mpqp.tools.binding_utils import translate_binding_measurements
+    from mpqp.tools.binding_utils import create_binding_execution_circuit
 
     measurement = BasisMeasure(shots=10)
-    binding = CircuitBinding(
-        [QCircuit([X(0)]), QCircuit([X(1)], nb_qubits=2)],
-        measurements=measurement,
-    )
-
-    translated = translate_binding_measurements(binding, IBMDevice.AER_SIMULATOR)
-    measurement_circuits = list(translated.values())
-
-    assert all(isinstance(circuit, QuantumCircuit) for circuit in measurement_circuits)
-    assert [circuit.num_qubits for circuit in measurement_circuits] == [1, 2]
-    assert [circuit.num_clbits for circuit in measurement_circuits] == [1, 2]
-    assert [circuit.count_ops()["measure"] for circuit in measurement_circuits] == [
-        1,
-        2,
+    circuits = [
+        QCircuit([X(0)]),
+        QCircuit([X(1)], nb_qubits=2),
     ]
+
+    execution_measurements = [
+        create_binding_execution_circuit(circuit, measurement).measurements[0]
+        for circuit in circuits
+    ]
+
+    assert all(
+        execution_measurement is not measurement
+        for execution_measurement in execution_measurements
+    )
+    assert [measure.targets for measure in execution_measurements] == [[0], [0, 1]]
     assert measurement.targets == []
-    assert binding.measurements is not None
-    assert binding.measurements[0].targets == []
 
 
 def test_binding_execution_circuit_reuses_observables():
