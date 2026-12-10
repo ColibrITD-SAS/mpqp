@@ -103,6 +103,44 @@ The VQA execution cap applies locally. Remote submissions group executions by
 job type and shot count and are subject to provider-specific submission limits.
 See [IBM Quantum job limits](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits).
 
+## CMA-ES restarts under an evaluation cap
+
+Run with `cma` and the Qiskit provider installed. The Ising objective uses
+zero-shot expectations on local Aer.
+
+```bash
+python -m benchmarks.vqa_cmaes --budget 4096 --seeds 12
+```
+
+The comparison uses four-dimensional sphere and Rastrigin objectives and a
+four-qubit ferromagnetic Ising ring. Each seed starts from the same point, step
+size and population of eight for all methods. After the initial run, the
+restart methods draw new starting points uniformly from `[-pi, pi]^4`.
+The current MPQP optimizer is the reference. The other methods use pycma's
+batched `fmin2` with fixed population, IPOP or BIPOP and `restarts=9`.
+[pycma restart and batch options](https://cma-es.github.io/apidocs-pycma/cma.evolution_strategy.html)
+
+Each method has the same cap on candidate evaluations. An entire population is
+submitted in one objective call. If the next population exceeds the remaining
+budget, the trial ends with the best candidate already evaluated. The output
+reports actual evaluation counts, runs with at least one evaluated population,
+median gaps to the known optimum, solved seeds and paired wins, ties and losses
+against the reference. The absolute tolerance for solved seeds and ties is
+`1e-8`.
+
+On Windows with pycma 4.5.0 and Aer 0.17.2, the command above produced these
+results with seeds 1–12:
+
+| Metric | Reference | Fixed population | IPOP | BIPOP |
+| --- | ---: | ---: | ---: | ---: |
+| Sphere solved | 12/12 | 12/12 | 12/12 | 12/12 |
+| Rastrigin median gap | 5.97 | 2.98 | 2.98 | 3.48 |
+| Ising solved | 0/12 | 12/12 | 12/12 | 11/12 |
+
+The reference stopped after 800–936 evaluations on Ising. The restart variants
+used 4,070–4,096 evaluations. Fixed-population restarts matched or exceeded IPOP
+and BIPOP on these aggregate quality metrics.
+
 ## Local IBM Estimator construction
 
 Measure construction with a pre-created Aer backend. Use the median of the seven
