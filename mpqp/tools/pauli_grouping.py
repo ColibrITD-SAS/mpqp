@@ -134,8 +134,18 @@ def build_pauli_monomial_expectation_value(
     monomial_eigenvalues: dict[str, npt.NDArray[np.int8]],
     nb_shots: int = 0,
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Build the expectation values of PauliString observables in measure from a dictionary containing the expectation values of the monomials."""
-    import math
+    """Compute unit-coefficient Pauli expectations and estimator variances.
+
+    Args:
+        counts: Probabilities in computational-basis order.
+        monomial_eigenvalues: Eigenvalues of each unit-coefficient Pauli monomial
+            in the same basis order.
+        nb_shots: Number of measurement shots, or zero for exact probabilities.
+
+    Returns:
+        The expectation and variance of the estimated mean for each monomial.
+        Exact expectations have zero estimator variance.
+    """
 
     exp_values: dict[str, float] = {}
     error: dict[str, float] = {}
@@ -144,7 +154,7 @@ def build_pauli_monomial_expectation_value(
         local_exp_value = np.dot(counts, e)
         exp_values.update({name: local_exp_value})
         local_variance = (
-            math.sqrt((1.0 - local_exp_value**2) / nb_shots) if nb_shots != 0 else 0.0
+            max(0.0, 1.0 - local_exp_value**2) / nb_shots if nb_shots != 0 else 0.0
         )
         error.update({name: local_variance})
     return (exp_values, error)

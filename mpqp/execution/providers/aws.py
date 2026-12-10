@@ -355,9 +355,17 @@ def run_circuit_binding(
                         result_index += 1
 
                         exp_value = result.expectation
-                        if TYPE_CHECKING:
-                            assert exp_value
-                        monom_variance = (1.00 - exp_value**2) if nb_shots != 0 else 0
+                        observable = result.observable
+                        if exp_value is None or observable is None:
+                            raise ValueError(
+                                "Braket returned no observable expectation."
+                            )
+                        monom_variance = (
+                            max(0.0, observable.coefficient**2 - exp_value**2)
+                            / nb_shots
+                            if nb_shots != 0
+                            else 0.0
+                        )
                         local_result += exp_value
                         local_variance += monom_variance
                     obs_name = context.measurement.observables[obs_index].label

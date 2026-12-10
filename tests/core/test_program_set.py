@@ -338,6 +338,48 @@ def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMod
 
 
 @pytest.mark.provider("braket")
+def test_native_weighted_observable_has_zero_variance_when_deterministic():
+    from mpqp.execution.runner import run
+
+    binding = CircuitBinding(
+        QCircuit(1),
+        measurements=ExpectationMeasure(
+            Observable(2 * pZ), shots=100, optimize_measurement=False
+        ),
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR).results[0]
+
+    assert result.expectation_values == 2.0
+    assert result.error == pytest.approx(0.0)
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize("optimized", [False, True])
+def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
+    from mpqp.execution.runner import run
+
+    shots = 1000
+    binding = CircuitBinding(
+        QCircuit([H(0)]),
+        measurements=ExpectationMeasure(
+            Observable(pZ), shots=shots, optimize_measurement=optimized
+        ),
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR).results[0]
+
+    assert isinstance(result.expectation_values, float)
+    if optimized:
+        assert isinstance(result.error, dict)
+        variance = result.error["pZ"]
+    else:
+        assert isinstance(result.error, float)
+        variance = result.error
+    assert variance == pytest.approx((1 - result.expectation_values**2) / shots)
+
+
+@pytest.mark.provider("braket")
 @pytest.mark.parametrize("circuit_count, parameter_count", [(1, 16), (16, 1), (16, 16)])
 def test_pauli_grouping_diagonal_storage_does_not_grow_with_binding(
     circuit_count: int, parameter_count: int
