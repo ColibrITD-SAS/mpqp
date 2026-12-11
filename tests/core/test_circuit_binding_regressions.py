@@ -14,6 +14,7 @@ from mpqp import (
     IBMDevice,
     Observable,
     QCircuit,
+    QUANTINUUMDevice,
     Ry,
     Rz,
     X,
@@ -700,20 +701,42 @@ def test_binding_shot_override_preserves_input_measurement(
     assert reused.measurements[0].shots == original_shots
 
 
-@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR,
+            marks=pytest.mark.provider("qiskit"),
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR,
+            marks=pytest.mark.provider("braket"),
+        ),
+        pytest.param(
+            QUANTINUUMDevice.TKET_AER_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
+    ],
+)
 @pytest.mark.parametrize("mode", list(BindingMode))
-def test_interleaved_repeated_circuits_keep_input_order(mode: BindingMode):
+def test_interleaved_repeated_circuits_keep_input_order(
+    device: AvailableDevice,
+    mode: BindingMode,
+):
     first = QCircuit([X(0)])
     second = QCircuit(1)
     binding = CircuitBinding(
         [first, second, first],
-        measurements=ExpectationMeasure(Observable(pZ)),
+        measurements=ExpectationMeasure(Observable(pZ), shots=10),
         mode=mode,
     )
 
-    result = run(binding, IBMDevice.AER_SIMULATOR)
-    assert len(result.results) == 3
-    assert [r.expectation_values for r in result.results] == pytest.approx([-1, 1, -1])
+    batch = run(binding, device)
+
+    assert len(batch.results) == 3
+    assert [result.expectation_values for result in batch.results] == pytest.approx(
+        [-1, 1, -1]
+    )
 
 
 @pytest.mark.provider("qiskit")

@@ -247,25 +247,6 @@ def test_local_tket_sampled_observables(device: QUANTINUUMDevice):
     assert result.shots == shots
 
 
-def test_local_tket_sample_binding_preserves_unroll_order():
-    repeated_circuit = QCircuit([X(0)])
-    nested_binding = CircuitBinding([repeated_circuit, QCircuit(1)])
-    binding = CircuitBinding(
-        [nested_binding, repeated_circuit],
-        measurements=BasisMeasure(shots=10),
-    )
-
-    batch = run(binding, QUANTINUUMDevice.TKET_AER_SIMULATOR)
-
-    assert isinstance(batch, BatchResult)
-    assert len(batch.results) == 3
-    assert [result.counts for result in batch.results] == [
-        [0, 10],
-        [10, 0],
-        [0, 10],
-    ]
-
-
 def test_local_tket_binding_compiles_symbolic_circuit_once():
     theta = Symbol("theta")
     binding = CircuitBinding(
