@@ -608,10 +608,10 @@ def extract_remote_observable_grouped_result(
                 f"We will proceed with the received number of shots instead.",
                 ModifiedShotsNumberWarning,
             )
-        length = 2**job.measure.nb_qubits
+        state_str_length = len(bin(2**job.measure.nb_qubits)) - 3
         sorted_values: list[float] = []
-        for i in range(length):
-            binary_state = f"{bin(i)[2:].zfill(len(bin(length)) - 3)}"
+        for i in range(2**job.measure.nb_qubits):
+            binary_state = bin(i)[2:].zfill(state_str_length)
             tket_binary = tuple(int(b) for b in binary_state)
             if tket_binary in raw_counts:
                 sorted_values.append(raw_counts[tket_binary].real / received_shots)

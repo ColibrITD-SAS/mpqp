@@ -120,8 +120,9 @@ def reconstruct_full_counts(counts: dict[str, float], length: int):
         length: size of the counts to be reconstructed, should be 2^nb_qubits in most cases.
     """
     sorted_values: list[float] = []
+    state_str_length = len(bin(length)) - 3
     for i in range(length):
-        binary_state = f"{bin(i)[2:].zfill(len(bin(length))- 3)}"
+        binary_state = bin(i)[2:].zfill(state_str_length)
         if binary_state in counts:
             sorted_values.append(counts[binary_state].real)
         else:
