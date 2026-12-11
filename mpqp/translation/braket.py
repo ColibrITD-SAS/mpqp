@@ -563,10 +563,9 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             provider_circuit = translated_circuits[id(circuit)]
             braket_values = [_braket_values(values)] if values is not None else None
             if isinstance(measurement, ExpectationMeasure):
-                if (
-                    measurement.optimize_measurement
-                    and measurement.commuting_type == CommutingTypes.QUBITWISE
-                ):
+                if measurement.optimize_measurement:
+                    if measurement.commuting_type != CommutingTypes.QUBITWISE:
+                        raise NotImplementedError
                     grouping = measurement.get_pauli_grouping()
                     all_eigenvalues = []
                     result_index = []

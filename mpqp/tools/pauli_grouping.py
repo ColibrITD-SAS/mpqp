@@ -201,35 +201,3 @@ def build_pauli_grouping_result(
             shots=job.measure.shots,
         )
     return Result(job, results, errors=errors, shots=job.measure.shots)
-
-
-def get_all_monomials(measure: ExpectationMeasure) -> list[PauliStringMonomial]:
-    """Returns a list of all of the non repeating monomials present in the
-    observables of the measure.
-
-    Args:
-        measure: The expectation measure from which we want to extract the
-            monomials.
-
-    Returns:
-        All the monomials in the measure.
-    """
-    monomials: list[PauliStringMonomial] = []
-    for obs in measure.observables:
-        if not obs.is_pauli_set:
-            from warnings import warn
-
-            warn(
-                "The observable has not a set Pauli String, the inputted matrix"
-                " is going to be converted into a Pauli String, this may lead "
-                "to low performances."
-            )
-        for monom in obs.pauli_string.monomials:
-            found = False
-            for m in monomials:
-                if monom.name == m.name:
-                    found = True
-                    break
-            if not found:
-                monomials.append(monom)
-    return monomials

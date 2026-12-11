@@ -172,9 +172,8 @@ def run_cirq_observable(
 
     # TODO: optimize
     if job.measure.optimize_measurement:
-        from mpqp.tools.pauli_grouping import get_all_monomials
 
-        monomials = get_all_monomials(job.measure)
+        monomials = job.measure.get_all_monomials()
         expectation_values: dict[str, float] = {}
 
         cirq_obs = [
