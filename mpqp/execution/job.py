@@ -193,9 +193,9 @@ class Job:
 
         if not isinstance(self.circuit, CircuitBinding):
             raise TypeError("Binding executions require a CircuitBinding job.")
-        if self._binding_executions is not None:
-            return self._binding_executions
-        return self.circuit.unroll()
+        if self._binding_executions is None:
+            self._binding_executions = self.circuit.unroll()
+        return self._binding_executions
 
     @property
     def measure(self) -> Optional[Measure]:
