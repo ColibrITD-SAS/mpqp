@@ -1,3 +1,15 @@
+"""
+This module contains all of the translation functions to convert objects from mpqp to braket and braket to mpqp.
+These functions include:
+ - QCircuit to Circuit (:func:`~mpqp.translation.braket.mpqp_to_braket`)
+ - Circuit to QCircuit (:func:`~mpqp.translation.braket.braket_to_mpqp`)
+ - CircuitBinding to ProgramSet (:func:`~mpqp.translation.braket.circuitbinding_to_programset`)
+
+.. note::
+    For the translation to ProgramSet this module also creates an associated class :class:`~mpqp.translation.braket.ProgramSetContext`
+    that is used to reconstruct results of a ProgramSet run to MPQP's :class:`~mpqp.execution.result.Result`.
+"""
+
 from __future__ import annotations
 
 from mpqp.environment.var_cache import (
