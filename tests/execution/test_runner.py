@@ -232,7 +232,6 @@ def test_run_batch_order_is_circuit_major():
     ]
 
 
-@pytest.mark.provider("quantinuum")
 def test_submit_rejects_separate_values_for_circuit_binding():
     theta = Symbol("theta")
     binding = CircuitBinding(
@@ -251,7 +250,6 @@ def test_submit_rejects_separate_values_for_circuit_binding():
         )
 
 
-@pytest.mark.provider("quantinuum")
 def test_submit_rejects_circuit_binding_on_unsupported_device():
     binding = CircuitBinding(
         QCircuit([X(0)]),
