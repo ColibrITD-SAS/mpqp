@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
+from functools import cached_property
 from numbers import Complex, Real
 from typing import Any, Callable, Optional, Sequence, cast
 
@@ -22,6 +23,7 @@ from mpqp.core.binding import (
     CircuitBinding,
 )
 from mpqp.core.instruction import ExpectationMeasure, Measure
+from mpqp.core.instruction.measurement.basis import ComputationalBasis
 from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.execution.devices import (
     ATOSDevice,
@@ -66,6 +68,22 @@ class _PreparedCircuit:
     base_values: dict[str, float]
     measurement: Optional[Measure]
     noises: list[NoiseModel]
+
+    @cached_property
+    def state_vector_circuit(self) -> QCircuit:
+        """Retain the basis change when a basis measurement requests a state."""
+        if not isinstance(self.measurement, BasisMeasure) or isinstance(
+            self.measurement.basis, ComputationalBasis
+        ):
+            return self.circuit
+
+        from mpqp.tools.binding_utils import create_binding_execution_circuit
+
+        measured = create_binding_execution_circuit(self.circuit, self.measurement)
+        rotations = measured.measurements[0].pre_measure
+        circuit = measured.without_measurements(deep_copy=False)
+        circuit.add(rotations)
+        return circuit
 
 
 @dataclass(frozen=True)
@@ -278,6 +296,8 @@ class VQAModule:
 
         Note:
             The cached templates are never bound or passed to a provider.
+            A zero-shot basis measurement retains its basis change in the
+            returned state vector.
         """
         return self.evaluate_batch(
             [current_params],
@@ -347,6 +367,15 @@ class VQAModule:
         for point_index, parameters in enumerate(parameter_vectors):
             for circuit_index, prepared in enumerate(self._prepared):
                 measurement = self._measurement(prepared, shots)
+                template = prepared.circuit
+                if measurement is None and isinstance(
+                    prepared.measurement, BasisMeasure
+                ):
+                    template = prepared.state_vector_circuit
+                    if template is not prepared.circuit and not isinstance(
+                        self.backend, ATOSDevice
+                    ):
+                        template.transpiled_for_device(self.backend)
                 if measurement is None:
                     job_type = JobType.STATE_VECTOR
                 elif isinstance(measurement, ExpectationMeasure):
@@ -367,7 +396,7 @@ class VQAModule:
                 ).append(
                     _ExecutionRequest(
                         index=point_index * width + circuit_index,
-                        circuit=_isolated_execution_circuit(prepared.circuit),
+                        circuit=_isolated_execution_circuit(template),
                         values=self._binding_values(prepared, parameters),
                         measurement=measurement,
                         noises=prepared.noises,

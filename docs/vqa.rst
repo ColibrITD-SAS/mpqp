@@ -106,6 +106,8 @@ integer overrides it only for that evaluation or optimization stage.
 For ``BasisMeasure``, switching between zero and positive shots changes the
 measurement instructions. The module prepares and caches the second parametric
 variant on first use; subsequent evaluations reuse it.
+Zero-shot evaluations retain the measurement's basis change, so the returned
+amplitudes use the same basis as the requested measurement.
 
 A residual function for ``scipy.optimize.least_squares`` can call ``evaluate``
 and construct its residual vector from the returned results. An analytical
