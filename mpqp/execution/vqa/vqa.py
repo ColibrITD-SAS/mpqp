@@ -15,6 +15,7 @@ from scipy.optimize import minimize as scipy_minimize
 from sympy import Basic, default_sort_key
 
 from mpqp.core import QCircuit
+from mpqp.core._keys import ObjectKey, Snapshot
 from mpqp.core.binding import (
     BindingExecution,
     BindingMode,
@@ -37,6 +38,7 @@ from mpqp.execution.vqa.optimizer import (
     OptimizerOptions,
     run_optimizer,
 )
+from mpqp.noise.noise_model import NoiseModel
 
 OptimizerCallable = Callable[
     [OptimizableFunc, OptimizerInput, OptimizerOptions], tuple[float, OptimizerInput]
@@ -63,6 +65,7 @@ class _PreparedCircuit:
     circuit: QCircuit
     base_values: dict[str, float]
     measurement: Optional[Measure]
+    noises: list[NoiseModel]
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,7 @@ class _ExecutionRequest:
     circuit: QCircuit
     values: dict[str, float]
     measurement: Optional[Measure]
+    noises: list[NoiseModel]
 
 
 def _isolated_execution_circuit(circuit: QCircuit) -> QCircuit:
@@ -147,7 +151,8 @@ class VQAModule:
         The module owns copies of its circuits. Recreate it when changing the
         circuit structure or device. Provider circuits are prepared once when
         symbolic translation is supported. Otherwise, translation follows
-        numeric substitution at each evaluation.
+        numeric substitution at each evaluation. Noise models are preserved;
+        circuits with different noise models are executed in separate bindings.
     """
 
     def __init__(
@@ -160,8 +165,11 @@ class VQAModule:
         provider_params: Optional[ProviderParams] = None,
     ) -> None:
         binding_execution: list[BindingExecution] = []
+        binding_noises: list[NoiseModel] = []
         if isinstance(circuits, CircuitBinding):
-            binding_execution = deepcopy(circuits).unroll()
+            owned_binding = deepcopy(circuits)
+            binding_execution = owned_binding.unroll()
+            binding_noises = owned_binding.noises or []
         else:
             source = [circuits] if isinstance(circuits, QCircuit) else list(circuits)
             for circuit in source:
@@ -180,12 +188,21 @@ class VQAModule:
                 )
         if len(binding_execution) == 0:
             raise ValueError("At least one circuit is required.")
-        owned_circuits: dict[int, QCircuit] = {}
+        owned_circuits: dict[int, tuple[QCircuit, list[NoiseModel]]] = {}
         prepared: list[_PreparedCircuit] = []
         for circuit, values, measurement in binding_execution:
+            owned = owned_circuits.get(id(circuit))
+            if owned is None:
+                owned_circuit = deepcopy(circuit)
+                owned_circuit.add(deepcopy(binding_noises))
+                noises = owned_circuit.noises
+                if noises:
+                    owned_circuit = owned_circuit.without_noises(deep_copy=False)
+                owned = (owned_circuit, noises)
+                owned_circuits[id(circuit)] = owned
             prepared.append(
                 _PreparedCircuit(
-                    circuit=owned_circuits.setdefault(id(circuit), deepcopy(circuit)),
+                    circuit=owned[0],
                     base_values=(
                         {
                             str(key): _real_parameter_value(value)
@@ -195,6 +212,7 @@ class VQAModule:
                         else {}
                     ),
                     measurement=deepcopy(measurement),
+                    noises=owned[1],
                 )
             )
         self._prepared: tuple[_PreparedCircuit, ...] = tuple(prepared)
@@ -308,8 +326,8 @@ class VQAModule:
         """Evaluate several parameter vectors in one provider batch when possible.
 
         Executions are ordered first by parameter vector, then by the original
-        circuit/binding order. Different job types or shot counts require separate
-        ZIP bindings; results are reassembled in their original order.
+        circuit/binding order. Different job types, shot counts or noise models
+        require separate ZIP bindings; results retain their original order.
         """
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
@@ -319,9 +337,12 @@ class VQAModule:
         if not parameter_vectors:
             raise ValueError("parameter_batch must contain at least one vector.")
 
-        # CircuitBinding requires homogeneous job types. Build one ZIP binding
-        # for each type and shot count, retaining the point-major result order.
-        grouped: dict[tuple[JobType, Optional[int]], list[_ExecutionRequest]] = {}
+        # CircuitBinding requires homogeneous job types, shots and noise models.
+        # Keep incompatible executions separate, retaining point-major order.
+        grouped: dict[
+            tuple[JobType, Optional[int], ObjectKey], list[_ExecutionRequest]
+        ] = {}
+        snapshot = Snapshot()
         width = len(self._prepared)
         for point_index, parameters in enumerate(parameter_vectors):
             for circuit_index, prepared in enumerate(self._prepared):
@@ -337,13 +358,19 @@ class VQAModule:
                         f"Unsupported VQA measurement: {type(measurement).__name__}."
                     )
                 grouped.setdefault(
-                    (job_type, None if measurement is None else measurement.shots), []
+                    (
+                        job_type,
+                        None if measurement is None else measurement.shots,
+                        snapshot(prepared.noises),
+                    ),
+                    [],
                 ).append(
                     _ExecutionRequest(
                         index=point_index * width + circuit_index,
                         circuit=_isolated_execution_circuit(prepared.circuit),
                         values=self._binding_values(prepared, parameters),
                         measurement=measurement,
+                        noises=prepared.noises,
                     )
                 )
 
@@ -354,11 +381,13 @@ class VQAModule:
             circuits = [execution.circuit for execution in executions]
             values = [execution.values for execution in executions]
             measurements = [execution.measurement for execution in executions]
+            noises = deepcopy(executions[0].noises)
             if all(measurement is None for measurement in measurements):
                 binding = CircuitBinding(
                     circuits=list(circuits),
                     values=list(values),
                     mode=BindingMode.ZIP,
+                    noises=noises,
                 )
             elif all(measurement is not None for measurement in measurements):
                 typed_measurements = [
@@ -371,6 +400,7 @@ class VQAModule:
                     values=values,
                     measurements=typed_measurements,
                     mode=BindingMode.ZIP,
+                    noises=noises,
                 )
             else:
                 raise ValueError("A VQA execution group has inconsistent measurements.")

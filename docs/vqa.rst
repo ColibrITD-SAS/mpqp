@@ -54,8 +54,8 @@ Sequential VQA module
 
 ``VQAModule`` owns copies of the supplied circuits and prepares their parametric
 provider representation once. Evaluations use independent copies and group
-compatible circuits into ZIP bindings. Different job types or shot counts use
-separate bindings, preserving the original result order. Providers without
+compatible circuits into ZIP bindings. Different job types, shot counts or noise
+models use separate bindings, preserving the original result order. Providers without
 symbolic translation prepare circuits after substituting numeric values.
 Exact Braket evaluations use individual executions rather than ProgramSets.
 
