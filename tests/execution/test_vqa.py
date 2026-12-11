@@ -394,6 +394,38 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     assert options == before
 
 
+@pytest.mark.parametrize("mode", [None, *ExecutionMode])
+def test_cmaes_population_preserves_execution_mode(
+    monkeypatch: pytest.MonkeyPatch, mode: ExecutionMode | None
+) -> None:
+    import importlib
+
+    module = importlib.import_module("mpqp.execution.vqa.vqa")
+    vqa = VQAModule(circuit(), DEVICE)
+    seen = []
+
+    def cost_batch(
+        candidates: Sequence[OptimizerInput], **kwargs: Any
+    ) -> tuple[float, ...]:
+        seen.append(kwargs["mode"])
+        return (0.25,)
+
+    def optimizer(
+        objective: OptimizableFunc,
+        method: Optimizer,
+        initial: npt.NDArray[np.float64],
+        options: OptimizerOptions,
+        **kwargs: Any,
+    ) -> tuple[float, npt.NDArray[np.float64]]:
+        return kwargs["batch_eval"]([initial])[0], initial
+
+    monkeypatch.setattr(vqa, "cost_batch", cost_batch)
+    monkeypatch.setattr(module, "run_optimizer", optimizer)
+    result = vqa.minimize(OptimizerData(Optimizer.CMAES, [0.4]), mode=mode)
+    assert seen == [mode]
+    assert result.loss_total == [0.25]
+
+
 @pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache"])
 def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
     vqa = VQAModule(QCircuit([X(0)]), DEVICE)

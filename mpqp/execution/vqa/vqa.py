@@ -595,7 +595,7 @@ class VQAModule:
                 self.cost_batch(
                     candidates,
                     shots=shots,
-                    mode=ExecutionMode.BATCH,
+                    mode=mode,
                     provider_params=provider_params,
                 )
             )
