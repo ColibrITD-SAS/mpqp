@@ -550,7 +550,10 @@ def _run_single(
 
         result = run_ibm(job, provider_params)
         if not isinstance(result, Result):
-            raise TypeError("A single circuit execution must return a Result.")
+            raise TypeError(
+                "An error occurred after executing the circuit: expected "
+                f"`Result`, but received `{type(result).__name__}`."
+            )
         return result
 
     elif isinstance(device, ATOSDevice):
@@ -565,7 +568,10 @@ def _run_single(
             )
         result = run_braket(job, provider_params=provider_params)
         if not isinstance(result, Result):
-            raise TypeError("A single circuit execution must return a Result.")
+            raise TypeError(
+                "An error occurred after executing the circuit: expected "
+                f"`Result`, but received `{type(result).__name__}`."
+            )
         return result
     elif isinstance(device, GOOGLEDevice):
         return run_google(job)
@@ -582,7 +588,10 @@ def _run_single(
             )
         result = run_quantinuum(job, provider_params)
         if not isinstance(result, Result):
-            raise TypeError("A single circuit execution must return a Result.")
+            raise TypeError(
+                "An error occurred after executing the circuit: expected "
+                f"`Result`, but received `{type(result).__name__}`."
+            )
         return result
     else:
         raise NotImplementedError(f"Device {device} not handled")
