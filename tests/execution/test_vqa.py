@@ -598,9 +598,18 @@ def test_byte_budget_copies_job_circuit_only_on_access(
     [((first,), (second,))] = vqa.iter_evaluate_batches([[0.0], [np.pi]], 4096)
     assert first.job.values == {"theta": 0.0}
     assert second.job.values == {"theta": np.pi}
+    first_measure = second_measure = None
     if shots:
         assert first.sparse_counts == {0: shots}
         assert second.sparse_counts == {1: shots}
+        first_measure = first.job.measure
+        second_measure = second.job.measure
+        assert isinstance(first_measure, BasisMeasure)
+        assert isinstance(second_measure, BasisMeasure)
+        first_measure.shots = 1
+        assert second_measure.shots == shots
+        assert source.measurements[0].shots == shots
+        assert first.job.measure is first_measure
     else:
         np.testing.assert_allclose(first.probabilities, [1, 0, 0, 0])
         np.testing.assert_allclose(second.probabilities, [0, 0, 1, 0], atol=1e-12)
@@ -615,15 +624,13 @@ def test_byte_budget_copies_job_circuit_only_on_access(
     second_circuit = second.job.circuit
     assert isinstance(second_circuit, QCircuit)
     assert second_circuit.instructions[0].targets == [0]
+    if shots:
+        assert first_circuit.measurements[0] is first.job.measure is first_measure
+        assert second_circuit.measurements[0] is second.job.measure is second_measure
     batch = BatchResult([first, second])
     assert first.input_circuit is not None
     assert batch.get_matching(circuit=first.input_circuit).results == [first, second]
     assert batch.get_matching(circuit=first_circuit).results == [first]
-    if shots:
-        assert isinstance(first.job.measure, BasisMeasure)
-        assert isinstance(second.job.measure, BasisMeasure)
-        first.job.measure.shots = 1
-        assert second.job.measure.shots == shots
 
 
 def test_cost_batch_applies_custom_post_processing_in_order() -> None:

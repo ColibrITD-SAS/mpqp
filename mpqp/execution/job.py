@@ -140,6 +140,7 @@ class Job:
     _nexus_pauli_groups: Optional[list[list[list[PauliStringMonomial]]]] = None
     _on_remote_accept: Optional[Callable[[Job], None]] = None
     _shared_circuit: QCircuit | CircuitBinding | None = None
+    _circuit_copy_memo: dict[int, object] | None = None
 
     def __init__(
         self,
@@ -186,14 +187,18 @@ class Job:
         """Circuit recorded for this job."""
         shared = self._shared_circuit
         if shared is not None:
-            self.__dict__.setdefault("circuit", deepcopy(shared))
+            self.__dict__.setdefault(
+                "circuit", deepcopy(shared, self._circuit_copy_memo)
+            )
             self.__dict__.pop("_shared_circuit", None)
+            self.__dict__.pop("_circuit_copy_memo", None)
         return self.__dict__["circuit"]
 
     @circuit.setter
     def circuit(self, circuit: QCircuit | CircuitBinding) -> None:
         self.__dict__["circuit"] = circuit
         self.__dict__.pop("_shared_circuit", None)
+        self.__dict__.pop("_circuit_copy_memo", None)
 
     def __getstate__(self) -> dict[str, object]:
         circuit = self.circuit
@@ -246,14 +251,21 @@ class Job:
         """Returns the first measurement from the circuit's measurements."""
         from ..core.binding import CircuitBinding
 
-        if isinstance(self.circuit, CircuitBinding):
+        shared = self._shared_circuit
+        circuit = self.circuit if shared is None else shared
+        if isinstance(circuit, CircuitBinding):
             return self._measurement
 
-        return (
-            self._measurement
-            if len(self.circuit.measurements) == 0
-            else self.circuit.measurements[0]
-        )
+        measurements = circuit.measurements
+        if not measurements:
+            return self._measurement
+        if shared is None:
+            return measurements[0]
+
+        # Reuse the detached measurement when the full circuit is copied.
+        if self._circuit_copy_memo is None:
+            self._circuit_copy_memo = {}
+        return deepcopy(measurements[0], self._circuit_copy_memo)
 
     @property
     def status(self) -> JobStatus:
