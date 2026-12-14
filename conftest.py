@@ -1,9 +1,13 @@
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from numpy.random import default_rng, randint
 
 from tests._aer_seed import configure_aer_seed
+from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
 
 
 def pytest_addoption(parser: pytest.Parser):
@@ -40,6 +44,11 @@ def pytest_configure(config: Any):
     This hook is called for every plugin and initial conftest
     file after command line options have been parsed.
     """
+    files = ExitStack()
+    config.add_cleanup(files.close)
+    if config.getoption("--long") and config.getoption("--long-costly"):
+        files.enter_context(isolated_mpqp_files())
+
     configure_aer_seed(config)
 
     if (
@@ -58,7 +67,12 @@ def pytest_configure(config: Any):
             providers = []
 
         print("Creating local storage for tests")
-        create_test_local_storage(providers)
+        seed_directory = files.enter_context(
+            TemporaryDirectory(prefix="mpqp-storage-seed-")
+        )
+        database = Path(seed_directory) / "results.db"
+        create_test_local_storage(database, providers)
+        config.stash[STORAGE_SEED] = database
 
 
 @pytest.fixture(autouse=True)
