@@ -951,7 +951,6 @@ def test_mixed_shot_counts_preserve_point_and_circuit_order() -> None:
     [
         (DEVICE, 2, [2, 1, 1] * 3),
         (DEVICE, 8, [6, 2, 3, 1]),
-        (IBMDevice.IBM_FEZ, 2, [9, 3]),
     ],
 )
 def test_batch_sizes_and_result_error_order(

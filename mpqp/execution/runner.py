@@ -18,13 +18,23 @@ return the corresponding job id and :class:`~mpqp.execution.job.Job` object.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
+from functools import partial
 from itertools import pairwise
 from math import isfinite
 from numbers import Real
 from textwrap import indent
-from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence, Union, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Union,
+    overload,
+)
 
 import numpy as np
 
@@ -712,40 +722,43 @@ def _run_circuit_binding(
         NotImplementedError: If circuit bindings are unsupported by the
             selected provider.
     """
-    from mpqp.execution.simulated_devices import (
-        SimulatedDevice,
-        StaticIBMSimulatedDevice,
-    )
-
-    if display_breakpoints:
-        pass
-        # TODO: implement display breakpoints for CircuitBinding
-        # raise ValueError(
-        #    "display_breakpoints is not supported with CircuitBinding"
-        # )
-
-    if circuit_binding.is_noisy:
-        if not device.is_noisy_simulator():
-            raise DeviceJobIncompatibleError(
-                f"Device {device} cannot simulate circuits containing NoiseModels."
-            )
-        elif not isinstance(
-            device,
-            (ATOSDevice, AWSDevice, IBMDevice, GOOGLEDevice, SimulatedDevice),
-        ):
-            raise NotImplementedError(f"Noisy simulations not supported on {device}.")
-
     execution_mode = Job.validate_mode(mode, device)
 
     plan = circuit_binding._unroll_with_inputs()  # pyright: ignore[reportPrivateUsage]
     job = generate_job(circuit_binding, device, exec_mode=execution_mode)
     job._binding_executions = plan.executions  # pyright: ignore[reportPrivateUsage]
 
+    batch = _execute_binding_job(job, display_breakpoints, provider_params)
+    for item, input_circuit in zip(batch, plan.input_circuits):
+        item.input_circuit = input_circuit
+    return batch
+
+
+def _execute_binding_job(
+    job: Job, display_breakpoints: bool, provider_params: Optional[ProviderParams]
+) -> BatchResult:
+    from mpqp.execution.simulated_devices import (
+        SimulatedDevice,
+        StaticIBMSimulatedDevice,
+    )
+
+    circuit_binding, device, execution_mode = job.circuit, job.device, job.mode
+    assert isinstance(circuit_binding, CircuitBinding)
+    if circuit_binding.is_noisy:
+        if not device.is_noisy_simulator():
+            raise DeviceJobIncompatibleError(
+                f"Device {device} cannot simulate circuits containing NoiseModels."
+            )
+        if not isinstance(
+            device, (ATOSDevice, AWSDevice, IBMDevice, GOOGLEDevice, SimulatedDevice)
+        ):
+            raise NotImplementedError(f"Noisy simulations not supported on {device}.")
+    executions = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
     local_exact_result = None
     if (
         job.job_type == JobType.OBSERVABLE
         and circuit_binding.shots == 0
-        and len(plan.executions) > 1
+        and len(executions) > 1
         and not circuit_binding.noises
         and (
             device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
@@ -753,7 +766,7 @@ def _run_circuit_binding(
         )
     ):
         local_exact_result = _run_local_exact_binding(
-            plan.executions, device, execution_mode, display_breakpoints
+            executions, device, execution_mode, display_breakpoints
         )
 
     if local_exact_result is not None:
@@ -782,7 +795,7 @@ def _run_circuit_binding(
         result = run_braket(job, provider_params)
     elif isinstance(device, (ATOSDevice, GOOGLEDevice, AZUREDevice, AWSDevice)):
         results: list[Result] = []
-        for circuit, values, measurement in plan.executions:
+        for circuit, values, measurement in executions:
             executable = circuit.without_measurements()
             if isinstance(device, (AWSDevice, GOOGLEDevice)) and circuit_binding.noises:
                 executable.add(deepcopy(circuit_binding.noises))
@@ -811,19 +824,142 @@ def _run_circuit_binding(
     else:
         raise NotImplementedError(f"Device {device} not handled")
 
-    # for i, (exp_measure, job) in run_diagonal_observables.items():
-    #    result.results[i] = _compute_result_diagonal_observables(
-    #        result[i], exp_measure, job
-    #    )
-
     batch = result if isinstance(result, BatchResult) else BatchResult([result])
-    if len(batch) != len(plan.executions):
+    if len(batch) != len(executions):
         raise ValueError(
             "Binding results must contain one result per resolved execution."
         )
-    for item, input_circuit in zip(batch, plan.input_circuits):
-        item.input_circuit = input_circuit
     return batch
+
+
+class _RemoteBindingChunk(NamedTuple):
+    job: Job
+    source_circuits: list[QCircuit]
+    indices: range
+    execute: Callable[[], BatchResult]
+
+
+def plan_remote_bindings(
+    bindings: Iterable[tuple[list[int], CircuitBinding]],
+    device: IBMDevice | AWSDevice | QUANTINUUMDevice,
+    mode: ExecutionMode,
+    provider_params: Optional[ProviderParams],
+) -> Iterator[tuple[list[int], _RemoteBindingChunk]]:
+    """Plan ordered VQA submissions against the selected provider's limits."""
+    from mpqp.execution.providers.ibm import remote_ibm_binding_executor
+
+    ibm_executor = None
+    if isinstance(device, IBMDevice):
+        if provider_params is not None and not isinstance(
+            provider_params, QiskitParams
+        ):
+            raise TypeError("IBM execution requires QiskitParams.")
+        ibm_executor = remote_ibm_binding_executor(provider_params)
+    for subset, binding in bindings:
+        for chunk in _plan_remote_binding(
+            binding, device, mode, provider_params, ibm_executor
+        ):
+            yield subset, chunk
+
+
+def _plan_remote_binding(
+    binding: CircuitBinding,
+    device: IBMDevice | AWSDevice | QUANTINUUMDevice,
+    mode: ExecutionMode,
+    provider_params: Optional[ProviderParams],
+    ibm_executor: Optional[Callable[[Job], BatchResult]],
+) -> Iterator[_RemoteBindingChunk]:
+    from mpqp.execution.providers import aws, ibm, quantinuum
+
+    if binding.is_noisy and not device.is_noisy_simulator():
+        raise DeviceJobIncompatibleError(
+            f"Device {device} cannot simulate circuits containing NoiseModels."
+        )
+    plan = binding._unroll_with_inputs()  # pyright: ignore[reportPrivateUsage]
+    braket_params = (
+        provider_params if isinstance(provider_params, BraketParams) else None
+    )
+    braket_program_set = isinstance(device, AWSDevice) and bool(binding.shots)
+    minimum_shots = 1
+    if isinstance(device, IBMDevice):
+        capacity = ibm.ibm_binding_capacity(binding, plan.executions)
+    elif isinstance(device, QUANTINUUMDevice):
+        capacity = quantinuum._NEXUS_MAX_PROGRAMS_PER_JOB  # pyright: ignore[reportPrivateUsage]
+    elif braket_program_set:
+        assert binding.shots is not None
+        if provider_params is not None and braket_params is None:
+            raise TypeError("Braket execution requires BraketParams.")
+        capacity, minimum_shots = aws.braket_binding_limits(
+            device, binding.shots, binding.is_noisy, braket_params
+        )
+    else:
+        capacity = len(plan.executions)
+
+    def make_chunks(start: int, stop: int) -> Iterator[_RemoteBindingChunk]:
+        job = generate_job(binding, device, exec_mode=mode)
+        executions = plan.executions[start:stop]
+        job._binding_executions = executions  # pyright: ignore[reportPrivateUsage]
+        if ibm_executor is not None:
+            execute = partial(ibm_executor, job)
+        elif braket_program_set:
+            program_set, contexts = aws._prepare_braket_binding(  # pyright: ignore[reportPrivateUsage]
+                job
+            )
+            if (
+                program_set.total_executables > capacity
+                or len(program_set.to_ir().json().encode("utf-8"))
+                > aws._BRAKET_MAX_ACTION_BYTES  # pyright: ignore[reportPrivateUsage]
+            ):
+                if stop - start == 1:
+                    raise ValueError(
+                        "One VQA execution exceeds the Braket task size limit."
+                    )
+                midpoint = (start + stop) // 2
+                yield from make_chunks(start, midpoint)
+                yield from make_chunks(midpoint, stop)
+                return
+            if program_set.total_shots < minimum_shots:
+                raise ValueError(
+                    f"A Braket ProgramSet requires at least {minimum_shots} total shots."
+                )
+            execute = partial(
+                aws._run_braket_binding,  # pyright: ignore[reportPrivateUsage]
+                job,
+                program_set,
+                contexts,
+                braket_params,
+            )
+        else:
+            execute = partial(_execute_binding_job, job, False, provider_params)
+        yield _RemoteBindingChunk(
+            job, plan.input_circuits[start:stop], range(start, stop), execute
+        )
+
+    weights: dict[int, int] = {}
+    start, used = 0, 0
+    for index, (_, _, measure) in enumerate(plan.executions):
+        weight = 1
+        if isinstance(measure, ExpectationMeasure):
+            key = id(measure)
+            if key not in weights:
+                if isinstance(device, QUANTINUUMDevice):
+                    weight = quantinuum._nexus_binding_program_count(  # pyright: ignore[reportPrivateUsage]
+                        binding.job_type, measure
+                    )
+                elif braket_program_set:
+                    weight = sum(
+                        len(obs.pauli_string.monomials) for obs in measure.observables
+                    )
+                weights[key] = weight
+            weight = weights[key]
+        if weight > capacity:
+            raise ValueError(f"One VQA execution exceeds the {device} batch limit.")
+        if used + weight > capacity:
+            yield from make_chunks(start, index)
+            start, used = index, 0
+        used += weight
+    if start < len(plan.executions):
+        yield from make_chunks(start, len(plan.executions))
 
 
 @overload

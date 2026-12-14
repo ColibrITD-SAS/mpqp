@@ -14,7 +14,11 @@ import numpy as np
 from mpqp.core.binding import CircuitBinding
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.measurement import BasisMeasure, ExpectationMeasure
-from mpqp.core.instruction.measurement.pauli_string import CommutingTypes
+from mpqp.core.instruction.measurement.measure import Measure
+from mpqp.core.instruction.measurement.pauli_string import (
+    CommutingTypes,
+    PauliStringMonomial,
+)
 from mpqp.core.languages import Language
 from mpqp.execution._execution_context import (
     ExecutionContext,
@@ -807,7 +811,9 @@ def _submit_nexus_observable_executions(
         "using one sample circuit per Pauli group."
     )
     provider_circuits: list[tket_Circuit] = []
-    observable_executions: list[tuple[int, list[int], ExecutionContext]] = []
+    observable_executions: list[
+        tuple[int, list[int], ExecutionContext, list[list[PauliStringMonomial]]]
+    ] = []
     for prepared_execution in prepared_executions:
         measurement_circuit_indexes: dict[tuple[tuple[str, ...], ...], list[int]] = {}
         for context in prepared_execution.contexts:
@@ -818,9 +824,10 @@ def _submit_nexus_observable_executions(
                 )
             # Prepared executions already share targets and pre-measurement
             # operations. Counts must also follow this measurement's group order.
+            grouping = context.job.measure.get_pauli_grouping()
             measurement_key = tuple(
                 tuple(monomial.name for monomial in group)
-                for group in context.job.measure.get_pauli_grouping()
+                for group in grouping
             )
             group_circuit_indexes = measurement_circuit_indexes.get(measurement_key)
             if group_circuit_indexes is None:
@@ -836,19 +843,21 @@ def _submit_nexus_observable_executions(
                 )
                 measurement_circuit_indexes[measurement_key] = group_circuit_indexes
             observable_executions.append(
-                (context.index, group_circuit_indexes, context)
+                (context.index, group_circuit_indexes, context, grouping)
             )
 
     group_counts: list[int] = []
     shot_counts: list[int] = []
     parameter_bindings = []
-    for _, group_circuit_indexes, execution_context in sorted(
+    pauli_groups: list[list[list[PauliStringMonomial]]] = []
+    for _, group_circuit_indexes, execution_context, grouping in sorted(
         observable_executions,
         key=lambda execution: execution[0],
     ):
         if TYPE_CHECKING:
             assert isinstance(execution_context.job.measure, ExpectationMeasure)
         group_counts.append(len(group_circuit_indexes))
+        pauli_groups.append(grouping)
         shot_counts.extend(
             [execution_context.job.measure.shots] * len(group_circuit_indexes)
         )
@@ -857,6 +866,7 @@ def _submit_nexus_observable_executions(
             for circuit_index in group_circuit_indexes
         )
 
+    job._nexus_pauli_groups = pauli_groups  # pyright: ignore[reportPrivateUsage]
     execute_job_ref = submit_tket_circuits_to_nexus(
         job,
         provider_circuits,
@@ -943,14 +953,19 @@ def _extract_nexus_binding_results(
 
     indexed_results: list[tuple[int, Result]] = []
     result_index = 0
-    for execution_context, group_count in zip(execution_contexts, group_counts):
+    pauli_groups = job._nexus_pauli_groups  # pyright: ignore[reportPrivateUsage]
+    for index, (execution_context, group_count) in enumerate(
+        zip(execution_contexts, group_counts)
+    ):
         grouped_results = backend_results[result_index : result_index + group_count]
         execution_context.job.id = job.id
+        execution_context.job.mode = job.mode
 
         if job.job_type == JobType.OBSERVABLE:
             result = extract_remote_observable_grouped_result(
                 grouped_results,
                 execution_context.job,
+                pauli_groups[index] if pauli_groups is not None else None,
             )
         else:
             result = extract_result(grouped_results, execution_context.job)
@@ -968,18 +983,23 @@ def _nexus_binding_group_counts(
     execution_contexts: list[ExecutionContext],
 ) -> list[int]:
     """Return the number of Nexus result items used by each binding execution."""
-    if job.job_type != JobType.OBSERVABLE:
-        return [1] * len(execution_contexts)
+    pauli_groups = job._nexus_pauli_groups  # pyright: ignore[reportPrivateUsage]
+    if pauli_groups is not None:
+        return list(map(len, pauli_groups))
+    return [
+        _nexus_binding_program_count(job.job_type, context.job.measure)
+        for context in execution_contexts
+    ]
 
-    group_counts = []
-    for execution_context in execution_contexts:
-        if not isinstance(execution_context.job.measure, ExpectationMeasure):
-            raise DeviceJobIncompatibleError(
-                "Every Quantinuum observable binding execution must use an "
-                "ExpectationMeasure."
-            )
-        group_counts.append(len(execution_context.job.measure.get_pauli_grouping()))
-    return group_counts
+
+def _nexus_binding_program_count(job_type: JobType, measure: Optional[Measure]) -> int:
+    if job_type != JobType.OBSERVABLE:
+        return 1
+    if not isinstance(measure, ExpectationMeasure):
+        raise DeviceJobIncompatibleError(
+            "Every Quantinuum observable binding execution must use an ExpectationMeasure."
+        )
+    return len(measure.get_pauli_grouping())
 
 
 def _ordered_nexus_job_items(items: list[_NexusItem]) -> list[_NexusItem]:
@@ -1330,13 +1350,15 @@ def submit_tket_circuits_to_nexus(
         name=f"{name}-execution-job",
         description=description,
     )
-    job.id = str(execute_job_ref.id)
+    job._accept_remote_id(str(execute_job_ref.id))  # pyright: ignore[reportPrivateUsage]
 
     return execute_job_ref
 
 
 def extract_remote_observable_grouped_result(
-    backend_results: list["BackendResult"], job: Job
+    backend_results: list["BackendResult"],
+    job: Job,
+    grouping: Optional[list[list[PauliStringMonomial]]] = None,
 ) -> Result:
     """Build an MPQP observable result from the counts returned for each Pauli
     group.
@@ -1345,6 +1367,7 @@ def extract_remote_observable_grouped_result(
         backend_results: TKET backend results returned by Nexus for the
             measurement circuit of each Pauli group.
         job: Original MPQP observable job.
+        grouping: Pauli groups in submission order, if recorded.
 
     Returns:
         The reconstructed MPQP observable result.
@@ -1361,7 +1384,8 @@ def extract_remote_observable_grouped_result(
 
     job.status = JobStatus.DONE
 
-    grouping = job.measure.get_pauli_grouping()
+    if grouping is None:
+        grouping = job.measure.get_pauli_grouping()
 
     eigenvalues = [
         {monomial.name: pauli_monomial_eigenvalues(monomial) for monomial in group}

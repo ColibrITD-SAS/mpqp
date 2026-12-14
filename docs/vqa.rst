@@ -171,22 +171,51 @@ evaluated candidate. It supports callbacks; set CMA-ES bounds and ``sigma0`` in
 ``optimizer_options``. Its result exposes ``fun`` and ``x`` rather than SciPy
 convergence metadata.
 
-The prepared execution path follows the existing Qiskit and Braket binding
-support. The regression tests exercise local Qiskit Aer; remote devices are not
-validated by those tests. Changing device or circuit structure requires a new
-module. Executions copy prepared circuits for isolation; provider execution may
-still perform its own internal preparation.
+Changing device or circuit structure requires a new module. Executions copy
+prepared circuits for isolation. Providers may perform additional preparation.
+
+Remote batches
+--------------
 
 IBM Runtime bindings support both expectation values (Estimator V2) and
 ``BasisMeasure`` sampling (Sampler V2, with a strictly positive shot count).
-Sampling returns one result per resolved binding execution, preserving its
-order and measurement targets. It uses the same preparation in job and session
-execution; a sampling binding is submitted as one Sampler call containing its
-PUBs. This does not enable sampling for the separate list-of-jobs batch API.
-State-vector execution remains unavailable on remote IBM devices. Regression
-tests simulate Runtime submissions locally; they do not validate hardware access.
+Each VQA chunk submits one Runtime job containing vectorized PUBs. MPQP caps
+chunks at 1,024 configurations and applies the Runtime Sampler output limit for
+the installed SDK. A batch uses one selected IBM backend in both job and session
+mode. MPQP prepares the circuits for that backend before submission and unpacks
+results by PUB after each job completes. Estimator PUBs broadcast parameters
+over the observables, allowing qubit-wise commuting Paulis to share measurement
+circuits. See the
+`IBM Runtime job limits <https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits>`_.
 
-Observable bindings broadcast each parameter set across its observables within
-the same Estimator PUB, allowing qubit-wise commuting Paulis to share measurement
-circuits. Each observable retains its own expectation value in the returned
-result; grouping does not replace the observables with their sum.
+Sampled Braket bindings use one task per ProgramSet on devices that advertise
+this action. Chunking accounts for the device's executable and shot limits,
+including the separate executables needed for Pauli terms, and the 5 MB task
+action limit. MPQP serializes the ProgramSet before submission and decodes the
+results by executable after the task completes. Each task incurs its own task
+fee on on-demand QPUs. The shot charge is based on all the executables in that
+task. See the
+`Braket ProgramSet documentation <https://docs.aws.amazon.com/braket/latest/developerguide/braket-constructing-circuit.html#program-sets>`_
+and `Braket quotas <https://docs.aws.amazon.com/braket/latest/developerguide/braket-quotas.html>`_.
+
+Nexus uploads and compiles shared TKET circuit templates for each chunk, then
+submits up to 300 bound programs in one execution job. Every observable
+measurement group uses its own program for each parameter vector. The shot
+count applies to each group. Compilation and queue time are incurred per chunk,
+and results are downloaded per executed program. See the
+`Nexus batch job limits <https://docs.quantinuum.com/systems/trainings/h2/getting_started/batch_jobs.html>`_.
+
+Results retain parameter and circuit order across provider chunks. Each
+``Result.job.id`` is the provider's submission ID. To record these IDs before
+waiting for results, pass ``on_submission`` to
+:meth:`~mpqp.execution.vqa.vqa.VQAModule.evaluate_batch`. It receives the original
+job with its accepted ID and the result positions as zero-based pairs of
+parameter and circuit indices. Keep the original job for
+:func:`~mpqp.execution.remote_handler.get_remote_result`.
+
+If fetching an accepted job fails,
+:class:`~mpqp.execution.vqa.vqa.RemoteVQABatchError` exposes the
+confirmed jobs and their positions in ``submissions``. Call ``resume()`` on the
+exception to fetch that job and continue the batch in the same process. A
+submission with no confirmed ID requires checking provider state before retrying.
+The remote regression tests use offline provider responses.

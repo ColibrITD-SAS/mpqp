@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections import deque
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import islice
 from numbers import Complex, Real
 from operator import itemgetter
+from threading import Lock
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
 
 import numpy as np
@@ -27,12 +30,15 @@ from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.execution.devices import (
     ATOSDevice,
     AvailableDevice,
+    AWSDevice,
     IBMDevice,
+    QUANTINUUMDevice,
 )
-from mpqp.execution.job import ExecutionMode, JobType
+from mpqp.execution.job import ExecutionMode, Job, JobType
 from mpqp.execution.providers.providers_params import ProviderParams, QiskitParams
-from mpqp.execution.result import Result
-from mpqp.execution.runner import run
+from mpqp.execution.remote_handler import get_remote_result
+from mpqp.execution.result import BatchResult, Result
+from mpqp.execution.runner import plan_remote_bindings, run
 from mpqp.execution.vqa.optimizer import (
     OptimizableFunc,
     Optimizer,
@@ -41,6 +47,7 @@ from mpqp.execution.vqa.optimizer import (
     run_optimizer,
 )
 from mpqp.noise import NoiseModel
+from mpqp.tools.errors import RemoteExecutionError
 
 OptimizerCallable = Callable[
     [OptimizableFunc, OptimizerInput, dict[str, object]], tuple[float, OptimizerInput]
@@ -57,6 +64,43 @@ ResidualFunction = Callable[
 ]
 
 _LOCAL_BATCH_EXECUTIONS = 128
+_ResultLocations = tuple[tuple[int, int], ...]
+_SubmissionCallback = Callable[[Job, _ResultLocations], None]
+
+
+class RemoteVQABatchError(RemoteExecutionError):
+    """A remote VQA batch stopped after at least one submission was accepted.
+
+    ``submissions`` contains the confirmed jobs and their zero-based
+    (parameter vector, circuit) positions. Keep the original jobs to retrieve
+    vectorized results with :func:`~mpqp.execution.remote_handler.get_remote_result`.
+    """
+
+    def __init__(
+        self,
+        failed_job: Job,
+        submissions: tuple[tuple[Job, _ResultLocations], ...],
+        resume: Optional[Callable[[], tuple[tuple[Result, ...], ...]]],
+    ):
+        self.failed_job = failed_job
+        self.submissions = submissions
+        self._resume = resume
+        super().__init__(
+            f"Remote VQA batch interrupted on {failed_job.device} "
+            f"(job ID: {failed_job.id})."
+        )
+
+    def resume(self) -> tuple[tuple[Result, ...], ...]:
+        """Fetch the interrupted job and continue with the remaining chunks.
+
+        Raises:
+            RemoteExecutionError: If the provider did not confirm acceptance.
+        """
+        if self._resume is None:
+            raise RemoteExecutionError(
+                "The interrupted submission has no confirmed provider job ID."
+            )
+        return self._resume()
 
 
 def _real_parameter_value(value: Complex | float) -> float:
@@ -296,6 +340,7 @@ class VQAModule:
         shots: Optional[int] = None,
         mode: Optional[ExecutionMode] = ExecutionMode.BATCH,
         provider_params: Optional[ProviderParams] = None,
+        on_submission: Optional[_SubmissionCallback] = None,
     ) -> tuple[tuple[Result, ...], ...]:
         """Evaluate several parameter vectors using compatible provider batches.
 
@@ -303,6 +348,16 @@ class VQAModule:
         circuit order. Local batches are bounded and validate vectors as each
         batch is prepared. Remote submissions group executions by job type and
         shot count. The returned tuple holds all results.
+
+        Args:
+            on_submission: Called when IBM Runtime, Braket ProgramSets or
+                Nexus accept a chunk, before waiting for its results. Receives
+                the job and its zero-based (parameter vector, circuit) positions.
+
+        Raises:
+            RemoteVQABatchError: If a grouped remote batch fails after a provider
+                job ID has been confirmed. Call its ``resume()`` to continue after
+                an interruption while fetching an accepted job.
         """
         return tuple(
             results
@@ -311,6 +366,7 @@ class VQAModule:
                 shots,
                 mode,
                 provider_params,
+                on_submission,
             )
         )
 
@@ -320,9 +376,10 @@ class VQAModule:
         shots: Optional[int],
         mode: Optional[ExecutionMode],
         provider_params: Optional[ProviderParams],
+        on_submission: Optional[_SubmissionCallback] = None,
     ) -> Iterator[tuple[npt.NDArray[np.float64], tuple[Result, ...]]]:
         for points, rows in self._evaluate_blocks(
-            parameter_vectors, shots, mode, provider_params
+            parameter_vectors, shots, mode, provider_params, on_submission=on_submission
         ):
             yield from zip(points, rows)
             del rows
@@ -392,9 +449,8 @@ class VQAModule:
         mode: Optional[ExecutionMode],
         provider_params: Optional[ProviderParams],
         max_result_bytes: Optional[int] = None,
-    ) -> Iterator[
-        tuple[list[npt.NDArray[np.float64]], tuple[tuple[Result, ...], ...]]
-    ]:
+        on_submission: Optional[_SubmissionCallback] = None,
+    ) -> Iterator[tuple[list[npt.NDArray[np.float64]], tuple[tuple[Result, ...], ...]]]:
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
         if provider_params is None:
@@ -429,6 +485,7 @@ class VQAModule:
                 mode or ExecutionMode.JOB,
                 provider_params,
                 circuit_limit,
+                on_submission,
             )
             points = list(islice(vectors, point_limit))
 
@@ -439,32 +496,133 @@ class VQAModule:
         mode: ExecutionMode,
         provider_params: Optional[ProviderParams],
         circuit_limit: Optional[int],
+        on_submission: Optional[_SubmissionCallback] = None,
     ) -> tuple[tuple[Result, ...], ...]:
         bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit)
-        if circuit_limit is None:
-            bindings = iter(tuple(bindings))
-
         width = len(self._prepared)
         size = len(parameter_vectors)
         isolate_results = size * width > 1
         ordered: list[Optional[Result]] = [None] * (size * width)
+
+        def store(batch: BatchResult, positions: _ResultLocations) -> None:
+            if len(batch) != len(positions):
+                raise RuntimeError("Provider returned an unexpected result count.")
+            for (point_index, circuit_index), result in zip(positions, batch):
+                if isolate_results:
+                    result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
+                ordered[point_index * width + circuit_index] = result
+
+        def rows() -> tuple[tuple[Result, ...], ...]:
+            complete = cast(list[Result], ordered)
+            return tuple(
+                tuple(complete[offset : offset + width])
+                for offset in range(0, len(complete), width)
+            )
+
+        if circuit_limit is None:
+            bindings = iter(tuple(bindings))
+            if isinstance(self.backend, (IBMDevice, AWSDevice, QUANTINUUMDevice)) and (
+                self.backend.is_remote()
+                and not (
+                    isinstance(provider_params, QiskitParams)
+                    and provider_params.qctrl_function is not None
+                )
+            ):
+                return self._evaluate_remote_chunk(
+                    bindings,
+                    self.backend,
+                    size,
+                    mode,
+                    provider_params,
+                    store,
+                    rows,
+                    on_submission,
+                )
+
         for subset, binding in bindings:
             batch = run(
                 binding, self.backend, mode=mode, provider_params=provider_params
             )
-            if len(batch) != len(subset) * size:
-                raise RuntimeError("Provider returned an unexpected result count.")
-            for index, result in enumerate(batch):
-                group_index, point_index = divmod(index, size)
-                if isolate_results:
-                    result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
-                ordered[point_index * width + subset[group_index]] = result
+            store(
+                batch,
+                tuple((point, circuit) for circuit in subset for point in range(size)),
+            )
+        return rows()
 
-        complete = cast(list[Result], ordered)
-        return tuple(
-            tuple(complete[offset : offset + width])
-            for offset in range(0, len(complete), width)
+    def _evaluate_remote_chunk(
+        self,
+        bindings: Iterable[tuple[list[int], CircuitBinding]],
+        device: IBMDevice | AWSDevice | QUANTINUUMDevice,
+        size: int,
+        mode: ExecutionMode,
+        provider_params: Optional[ProviderParams],
+        store: Callable[[BatchResult, _ResultLocations], None],
+        rows: Callable[[], tuple[tuple[Result, ...], ...]],
+        on_submission: Optional[_SubmissionCallback],
+    ) -> tuple[tuple[Result, ...], ...]:
+        pending = deque(
+            (
+                chunk,
+                tuple((index % size, subset[index // size]) for index in chunk.indices),
+            )
+            for subset, chunk in plan_remote_bindings(
+                bindings, device, mode, provider_params
+            )
         )
+        submissions: list[tuple[Job, _ResultLocations]] = []
+        lock = Lock()
+        blocked = False
+
+        def record(positions: _ResultLocations, job: Job) -> None:
+            submissions.append((job, positions))
+            if on_submission is not None:
+                on_submission(job, positions)
+
+        def finish() -> tuple[tuple[Result, ...], ...]:
+            if not lock.acquire(blocking=False):
+                raise RemoteExecutionError("This VQA batch is already being collected.")
+            try:
+                return collect()
+            finally:
+                lock.release()
+
+        def collect() -> tuple[tuple[Result, ...], ...]:
+            nonlocal blocked
+            if blocked:
+                raise RemoteExecutionError(
+                    "The interrupted submission has no confirmed provider job ID."
+                )
+            while pending:
+                chunk, positions = pending[0]
+                job = chunk.job
+                try:
+                    if isinstance(job.id, str):
+                        batch = get_remote_result(job)
+                        if not isinstance(batch, BatchResult):
+                            raise TypeError(
+                                "A VQA binding job must return a BatchResult."
+                            )
+                    else:
+                        notify = partial(record, positions)
+                        job._on_remote_accept = notify  # pyright: ignore[reportPrivateUsage]
+                        try:
+                            batch = chunk.execute()
+                        finally:
+                            job._on_remote_accept = None  # pyright: ignore[reportPrivateUsage]
+                    for item, source in zip(batch, chunk.source_circuits):
+                        item.input_circuit = source
+                    store(batch, positions)
+                except (Exception, KeyboardInterrupt) as error:
+                    blocked = not isinstance(job.id, str)
+                    if not submissions:
+                        raise
+                    raise RemoteVQABatchError(
+                        job, tuple(submissions), None if blocked else finish
+                    ) from error
+                pending.popleft()
+            return rows()
+
+        return finish()
 
     def _batch_bindings(
         self,

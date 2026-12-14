@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -73,6 +73,54 @@ class _IBMSamplerBinding:
     shots: int
 
 
+# Cap the number of logical configurations kept in one Runtime request.
+_IBM_MAX_BINDING_CONFIGURATIONS = 1024
+_IBM_MAX_OUTPUT_BITS = 4_700_000_000
+_IBM_LEGACY_MAX_SAMPLER_SHOTS = 10_000_000
+
+
+def _remote_ibm_binding_shots(job_type: JobType, shots: Optional[int]) -> int:
+    if job_type not in (JobType.OBSERVABLE, JobType.SAMPLE):
+        raise NotImplementedError(
+            "Remote IBM CircuitBinding supports observable and sample jobs only."
+        )
+    if shots is None or shots <= 0:
+        raise DeviceJobIncompatibleError(
+            "Remote IBM bindings require a positive shot count."
+        )
+    return shots
+
+
+def ibm_binding_capacity(
+    binding: CircuitBinding, executions: list[BindingExecution]
+) -> int:
+    """Bound Runtime binding configurations using the installed API's Sampler limit."""
+    shots = _remote_ibm_binding_shots(binding.job_type, binding.shots)
+    if binding.job_type == JobType.OBSERVABLE:
+        return _IBM_MAX_BINDING_CONFIGURATIONS
+
+    from packaging.version import Version
+    from qiskit_ibm_runtime import __version__
+
+    if Version(__version__) < Version("0.50.0"):
+        return min(
+            _IBM_MAX_BINDING_CONFIGURATIONS, _IBM_LEGACY_MAX_SAMPLER_SHOTS // shots
+        )
+
+    # The returned bit arrays can include unused bits in classical registers.
+    # The measured qubits also bound the default register when one is inferred.
+    width = 1
+    for circuit, _, measurement in executions:
+        if isinstance(measurement, BasisMeasure):
+            width = max(
+                width,
+                circuit.nb_cbits,
+                measurement.nb_qubits or circuit.nb_qubits,
+                max(measurement.c_targets or [], default=-1) + 1,
+            )
+    return min(_IBM_MAX_BINDING_CONFIGURATIONS, _IBM_MAX_OUTPUT_BITS // (shots * width))
+
+
 def _normalize_estimator_pubs(
     pubs: Sequence["EstimatorPubLike"],
 ) -> list["EstimatorPubLike"]:
@@ -131,14 +179,7 @@ def _prepare_ibm_binding(
     """Prepare a binding for Estimator or Sampler, preserving execution order."""
     if not isinstance(job.circuit, CircuitBinding):
         raise TypeError("IBM binding preparation requires a CircuitBinding job.")
-    if job.job_type not in (JobType.OBSERVABLE, JobType.SAMPLE):
-        raise NotImplementedError(
-            "Remote IBM CircuitBinding supports observable and sample jobs only."
-        )
-    if job.circuit.shots is None or job.circuit.shots <= 0:
-        raise DeviceJobIncompatibleError(
-            "Remote IBM bindings require a positive shot count."
-        )
+    shots = _remote_ibm_binding_shots(job.job_type, job.circuit.shots)
     if job.job_type == JobType.SAMPLE:
         from qiskit import QuantumCircuit
         from qiskit.primitives.containers.bindings_array import BindingsArray
@@ -194,10 +235,10 @@ def _prepare_ibm_binding(
             bindings = BindingsArray(
                 {parameters: rows} if parameters else None, shape=(len(rows),)
             )
-            pub = SamplerPub(compiled, bindings, shots=job.circuit.shots)
+            pub = SamplerPub(compiled, bindings, shots=shots)
             sampler_pubs.append(cast("SamplerPubLike", pub))
             sampler_contexts.append((context, indices))
-        return _IBMSamplerBinding(sampler_pubs, sampler_contexts, job.circuit.shots)
+        return _IBMSamplerBinding(sampler_pubs, sampler_contexts, shots)
     from mpqp.translation.qiskit import circuitbinding_to_pubs
 
     translated = circuitbinding_to_pubs(
@@ -208,10 +249,13 @@ def _prepare_ibm_binding(
     )
     pubs = [pub for pub, _ in translated]
     contexts = [context for _, context in translated]
+    for pub_contexts in contexts:
+        for context in pub_contexts:
+            context.job.mode = job.mode
     return _IBMEstimatorBinding(
         pubs=_normalize_estimator_pubs(pubs),
         contexts=contexts,
-        shots=job.circuit.shots,
+        shots=shots,
     )
 
 
@@ -1285,6 +1329,8 @@ def _submit_remote_ibm(
 
     check_job_compatibility(job)
     runtime_target = session if session is not None else backend
+    if qiskit_params is not None:
+        job._ibm_instance = qiskit_params.instance  # pyright: ignore[reportPrivateUsage]
     runtime_options = qiskit_params.get_options() if qiskit_params is not None else {}
 
     if TYPE_CHECKING:
@@ -1297,8 +1343,10 @@ def _submit_remote_ibm(
         if isinstance(binding, _IBMSamplerBinding):
             sampler = Runtime_Sampler(mode=runtime_target, options=runtime_options)
             ibm_job = sampler.run(binding.pubs, shots=binding.shots)
-            job.id = ibm_job.job_id()
-            return job.id, ibm_job
+            return (
+                job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
+                ibm_job,
+            )
         estimator = Runtime_Estimator(mode=runtime_target, options=runtime_options)
         twirling = getattr(estimator.options, "twirling", None)
         if twirling is not None:
@@ -1308,8 +1356,10 @@ def _submit_remote_ibm(
             twirling.shots_per_randomization = binding.shots
         setattr(estimator.options, "default_shots", binding.shots)
         ibm_job = estimator.run(binding.pubs)
-        job.id = ibm_job.job_id()
-        return job.id, ibm_job
+        return (
+            job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
+            ibm_job,
+        )
 
     meas = job.measure
     if TYPE_CHECKING:
@@ -1506,61 +1556,79 @@ def run_remote_ibm(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-    backend = _resolve_remote_ibm_backend(job, qiskit_params)
+    return _run_remote_ibm_on_backend(
+        job, _resolve_remote_ibm_backend(job, qiskit_params), qiskit_params
+    )
+
+
+def run_remote_ibm_session(
+    job: Job, qiskit_params: Optional[QiskitParams] = None
+) -> Result | BatchResult:
+    """Run a job in an IBM Runtime session and wait for its result."""
+    return _run_remote_ibm_on_backend(
+        job, _resolve_remote_ibm_backend(job, qiskit_params), qiskit_params, True
+    )
+
+
+def _run_remote_ibm_on_backend(
+    job: Job,
+    backend: BackendV2,
+    qiskit_params: Optional[QiskitParams],
+    use_session: bool = False,
+) -> Result | BatchResult:
     binding = (
         _prepare_ibm_binding(job, backend)
         if isinstance(job.circuit, CircuitBinding)
         else None
     )
-    job_id, remote_job = _submit_remote_ibm(job, backend, qiskit_params, _binding=binding)
+    if use_session:
+        from mpqp.execution.connection.ibm_connection import get_or_create_ibm_session
+
+        session = get_or_create_ibm_session(backend)
+        job_id, remote_job = submit_remote_ibm_session(
+            job, session, backend, qiskit_params, _binding=binding
+        )
+    else:
+        job_id, remote_job = _submit_remote_ibm(
+            job, backend, qiskit_params, _binding=binding
+        )
     ibm_result = remote_job.result()
     job.status = JobStatus.DONE
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
-
     if binding is not None:
         return _extract_ibm_binding_results(ibm_result, binding, job.device, job_id)
-
     result = extract_result(ibm_result, job, job.device)
     if not isinstance(result, Result):
         raise TypeError("A single IBM job must return a Result.")
     return result
 
 
-def run_remote_ibm_session(
-    job: Job, qiskit_params: Optional[QiskitParams] = None
-) -> Result | BatchResult:
-    """Run a job in an IBM Runtime session and wait for its result.
+def remote_ibm_binding_executor(
+    qiskit_params: Optional[QiskitParams],
+) -> Callable[[Job], BatchResult]:
+    """Select one backend for all chunks of the current VQA batch."""
+    backend: Optional[BackendV2] = None
+    selected_device: Optional[IBMDevice] = None
 
-    Args:
-        job: Job to execute.
-        qiskit_params: IBM instance and Runtime primitive options.
-
-    Returns:
-        The completed job's result or batch of results.
-    """
-    from mpqp.execution.connection.ibm_connection import get_or_create_ibm_session
-
-    backend = _resolve_remote_ibm_backend(job, qiskit_params)
-    binding = (
-        _prepare_ibm_binding(job, backend)
-        if isinstance(job.circuit, CircuitBinding)
-        else None
-    )
-    session = get_or_create_ibm_session(backend)
-    job_id, remote_job = submit_remote_ibm_session(
-        job, session, backend, qiskit_params, _binding=binding
-    )
-    ibm_result = remote_job.result()
-    job.status = JobStatus.DONE
-    if TYPE_CHECKING:
+    def execute(job: Job) -> BatchResult:
+        nonlocal backend, selected_device
         assert isinstance(job.device, IBMDevice)
-    if binding is not None:
-        return _extract_ibm_binding_results(ibm_result, binding, job.device, job_id)
-    result = extract_result(ibm_result, job, job.device)
-    if not isinstance(result, Result):
-        raise TypeError("A single IBM session job must return a Result.")
-    return result
+        if backend is None:
+            backend = _resolve_remote_ibm_backend(job, qiskit_params)
+            assert isinstance(job.device, IBMDevice)
+            selected_device = job.device
+        else:
+            assert selected_device is not None
+            job.device = selected_device
+        result = _run_remote_ibm_on_backend(
+            job, backend, qiskit_params, use_session=job.mode == ExecutionMode.SESSION
+        )
+        if not isinstance(result, BatchResult):
+            raise TypeError("An IBM binding job must return a BatchResult.")
+        return result
+
+    return execute
 
 
 def run_remote_ibm_batch(
@@ -1997,15 +2065,21 @@ def extract_result(
             raise NotImplementedError(f"Result type {type(result)} not handled")
 
 
-def get_result_from_ibm_job_id(job_id: str) -> Result | BatchResult:
-    """Retrieve completed IBM Runtime results by their parent job ID.
-
-    Vectorized circuit bindings require their original execution context.
-    """
+def get_result_from_ibm_job_id(
+    job_id: str, job: Optional[Job] = None
+) -> Result | BatchResult:
+    """Retrieve IBM Runtime results. Bindings require the original job."""
     from qiskit.primitives import PrimitiveResult
     from qiskit_ibm_runtime.exceptions import RuntimeJobNotFound
 
-    connector = get_QiskitRuntimeService()
+    instance = None
+    if job is not None:
+        instance = job._ibm_instance  # pyright: ignore[reportPrivateUsage]
+    connector = (
+        get_QiskitRuntimeService()
+        if instance is None
+        else get_QiskitRuntimeService(instance)
+    )
     try:
         ibm_job = connector.job(job_id)
     except RuntimeJobNotFound as exc:
@@ -2020,6 +2094,18 @@ def get_result_from_ibm_job_id(job_id: str) -> Result | BatchResult:
         )
 
     raw_result = ibm_job.result()
+    if job is not None and isinstance(job.circuit, CircuitBinding):
+        assert isinstance(job.device, IBMDevice)
+        backend = ibm_job.backend()
+        if backend is None:
+            raise IBMRemoteExecutionError(f"IBM returned no backend for job {job_id}.")
+        if TYPE_CHECKING:
+            assert isinstance(backend, BackendV2)
+        binding = _prepare_ibm_binding(job, backend)
+        result = _extract_ibm_binding_results(raw_result, binding, job.device, job_id)
+        job.status = JobStatus.DONE
+        return result
+
     if isinstance(raw_result, PrimitiveResult):
         for index in range(len(raw_result)):
             data = raw_result[index].data

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from mpqp.core.binding import CircuitBinding
 from mpqp.execution import BatchResult, Result
 from mpqp.execution.connection.aws_connection import get_all_task_ids as aws_ids
 from mpqp.execution.connection.azure_connection import get_all_job_ids as azure_ids
@@ -50,14 +51,9 @@ def get_remote_result(
 
     Note:
         Retrieving results for jobs with multiple remote ids is not supported.
-        IBM Runtime retrieval by ID supports ordinary, non-vectorized PUBs.
-        Vectorized circuit bindings require the original execution context.
-        Braket observable tasks created by :func:`~mpqp.execution.runner.run`
-        require the original :class:`~mpqp.execution.job.Job`, rather than only
-        its ARN, to reconstruct the requested observables.
-        Retrieval of Braket circuit-binding results is not supported for now.
-        Quantinuum circuit-binding and observable results also require the
-        original job returned by :func:`~mpqp.execution.runner.submit`.
+        Pass the original job to retrieve an IBM Runtime, Braket ProgramSet
+        or Nexus circuit-binding result, or to reconstruct Braket and Nexus
+        observable jobs.
 
     Examples:
         >>> print(get_remote_result('Job141933', ATOSDevice.QLM_LINALG))
@@ -123,6 +119,8 @@ def get_remote_result(
         )
 
     if isinstance(job_device, IBMDevice):
+        if isinstance(job_data, Job) and isinstance(job_data.circuit, CircuitBinding):
+            return get_result_from_ibm_job_id(job_id, job_data)
         return get_result_from_ibm_job_id(job_id)
     elif isinstance(job_device, ATOSDevice):
         return get_result_from_qlm_job_id(job_id)

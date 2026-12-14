@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from mpqp.core.binding import BindingExecution, CircuitBinding
     from mpqp.core.circuit import QCircuit
+    from mpqp.core.instruction.measurement.pauli_string import PauliStringMonomial
 
 from mpqp.core._types import BindingParameters
 from mpqp.core.instruction.measurement import BasisMeasure, ExpectationMeasure, Measure
@@ -134,6 +135,9 @@ class Job:
     #  handle only one measurement
 
     _binding_executions: Optional[list[BindingExecution]] = None
+    _ibm_instance: Optional[str] = None
+    _nexus_pauli_groups: Optional[list[list[list[PauliStringMonomial]]]] = None
+    _on_remote_accept: Optional[Callable[[Job], None]] = None
 
     def __init__(
         self,
@@ -196,6 +200,15 @@ class Job:
         if self._binding_executions is None:
             self._binding_executions = self.circuit.unroll()
         return self._binding_executions
+
+    def _accept_remote_id(self, job_id: str) -> str:
+        """Record the provider ID before observing or waiting on the job."""
+        self.id = job_id
+        callback = self._on_remote_accept
+        self._on_remote_accept = None
+        if callback is not None:
+            callback(self)
+        return job_id
 
     @property
     def measure(self) -> Optional[Measure]:

@@ -293,12 +293,13 @@ def test_retrieve_braket_program_set_rejects_incompatible_job(
         )
     )
     circuit = QCircuit([H(0), BasisMeasure([0], shots=10)])
-    job = generate_job(CircuitBinding(circuit) if binding else circuit, device)
+    job = generate_job(
+        CircuitBinding([circuit, circuit]) if binding else circuit, device
+    )
     job.id = local_braket_remote.id
 
     with pytest.raises(
-        NotImplementedError if binding else ValueError,
-        match="circuit-binding" if binding else "original MPQP.*Job",
+        ValueError, match="different number" if binding else "original MPQP.*Job"
     ):
         get_remote_result(job)
 

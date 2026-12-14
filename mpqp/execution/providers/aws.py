@@ -4,7 +4,7 @@ import math
 from collections.abc import Iterable
 from contextlib import contextmanager
 from numbers import Real
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -17,6 +17,7 @@ from mpqp.core.instruction.measurement import (
     ExpectationMeasure,
     Observable,
 )
+from mpqp.core.instruction.measurement.measure import Measure
 from mpqp.core.languages import Language
 from mpqp.execution.connection.aws_connection import get_braket_device
 from mpqp.execution.devices import AWSDevice
@@ -42,6 +43,14 @@ if TYPE_CHECKING:
         ProgramSetQuantumTaskResult,
     )
 
+
+_BRAKET_MAX_EXECUTABLES = 100
+_BRAKET_MAX_ACTION_BYTES = 5_000_000
+_BraketBindingContexts = list[
+    list[
+        tuple[QCircuit, Measure | None, BindingParameters | None, int, int, int | None]
+    ]
+]
 
 _EXACT_OBSERVABLE_MARKER = "// mpqp:exact-observables\n"
 
@@ -396,32 +405,75 @@ def run_circuit_binding(
             "`job` must correspond to an `AWSDevice`, but corresponds to a "
             f"{job.device} instead"
         )
-    device = get_braket_device(job.device, is_noisy=circuitBinding.is_noisy)
+    program_set, contexts = _prepare_braket_binding(job)
+    return _run_braket_binding(job, program_set, contexts, provider_params)
+
+
+def _prepare_braket_binding(job: Job) -> tuple["ProgramSet", _BraketBindingContexts]:
     from mpqp.translation.braket import circuitbinding_to_programset
 
+    assert isinstance(job.circuit, CircuitBinding)
+    assert isinstance(job.device, AWSDevice)
     resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
-    braket_circuit, jobs = circuitbinding_to_programset(
-        circuitBinding, job.device, resolved=resolved
+    return circuitbinding_to_programset(job.circuit, job.device, resolved=resolved)
+
+
+def braket_binding_limits(
+    device: AWSDevice, shots: int, noisy: bool, provider_params: Optional[BraketParams]
+) -> tuple[int, int]:
+    """Return the executable capacity and minimum task shots for a device."""
+    from braket.aws import AwsDevice
+    from braket.device_schema import (
+        DeviceActionType,
+        OpenQASMProgramSetDeviceActionProperties,
     )
 
-    if TYPE_CHECKING:
-        from braket.circuits import Circuit as braket_Circuit
-
-        assert isinstance(braket_circuit, braket_Circuit)
-    job.status = JobStatus.RUNNING
-    task = _run_braket_device(job.device, device, braket_circuit, None, provider_params)
-    job.id = task.id
-    task_result = task.result()
-    nbr_shots = circuitBinding.shots if circuitBinding.shots is not None else 0
-
-    job.status = JobStatus.DONE
-
-    if TYPE_CHECKING:
-        from braket.tasks.program_set_quantum_task_result import (
-            ProgramSetQuantumTaskResult,
+    if provider_params and provider_params.reservation_arn and device.is_simulator():
+        raise ValueError("Braket Direct reservations require a QPU.")
+    backend = cast(AwsDevice, get_braket_device(device, is_noisy=noisy))
+    action = backend.properties.action.get(DeviceActionType.OPENQASM_PROGRAM_SET)
+    if not isinstance(action, OpenQASMProgramSetDeviceActionProperties):
+        raise DeviceJobIncompatibleError(
+            f"{device} does not support Braket ProgramSets."
         )
+    return (
+        min(
+            _BRAKET_MAX_EXECUTABLES,
+            action.maximumExecutables,
+            action.maximumTotalShots // shots,
+        ),
+        action.minimumTotalShots or 1,
+    )
 
-        assert isinstance(task_result, ProgramSetQuantumTaskResult)
+
+def _run_braket_binding(
+    job: Job,
+    program_set: "ProgramSet",
+    contexts: _BraketBindingContexts,
+    provider_params: Optional[BraketParams],
+) -> BatchResult:
+    from braket.tasks.program_set_quantum_task_result import ProgramSetQuantumTaskResult
+
+    assert isinstance(job.circuit, CircuitBinding)
+    assert isinstance(job.device, AWSDevice)
+    device = get_braket_device(job.device, is_noisy=job.circuit.is_noisy)
+    job.status = JobStatus.RUNNING
+    task = _run_braket_device(job.device, device, program_set, None, provider_params)
+    job._accept_remote_id(task.id)  # pyright: ignore[reportPrivateUsage]
+    task_result = task.result()
+    if not isinstance(task_result, ProgramSetQuantumTaskResult):
+        raise AWSBraketRemoteExecutionError(
+            "Braket did not return a program-set result."
+        )
+    return _extract_braket_binding_results(task_result, job, contexts)
+
+
+def _extract_braket_binding_results(
+    task_result: "ProgramSetQuantumTaskResult", job: Job, jobs: _BraketBindingContexts
+) -> BatchResult:
+    assert isinstance(job.circuit, CircuitBinding)
+    nbr_shots = job.circuit.shots or 0
+    job.status = JobStatus.DONE
     if len(task_result.entries) != len(jobs):
         raise ValueError(
             "Braket returned a different number of program entries than requested."
@@ -429,67 +481,6 @@ def run_circuit_binding(
 
     indexed_results = []
     if job.job_type == JobType.OBSERVABLE:
-        if TYPE_CHECKING:
-            assert circuitBinding.measurements
-            assert isinstance(circuitBinding.measurements[0], ExpectationMeasure)
-        # used when pauli grouping is done
-        # TODO: clean this later
-        """if circuitBinding.measurements[0].optimize_measurement:  # Compute Grouping
-            print(circuitBinding.measurements[0].optimize_measurement)
-            length = 2**job.circuit.nb_qubits
-            sorted_values: list[float] = []
-            for i in range(length):
-                sorted_values.append(0)
-            for context in jobs:
-                # Jobs contains the whole context to both be able to compute the expectation value
-                # and to create the individual jobs
-                (
-                    circuit,
-                    observables,
-                    values,
-                    eigenvalues,
-                    grouping,
-                ) = context  # pyright: ignore[reportAssignmentType]
-
-                if TYPE_CHECKING:
-                    assert isinstance(circuit, QCircuit)
-                    assert isinstance(observables, list)
-                expectation_values = {}
-                exp_value, errors = {}, {}
-                for j in range(len(grouping)):
-                    result = task[index][0]
-                    for name, eigenvalue in eigenvalues.items():
-                        for i in range(length):
-                            binary_state = f"{bin(i)[2:].zfill(len(bin(length))- 3)}"
-                            if binary_state in result.probabilities:
-                                sorted_values[i] = result.probabilities[
-                                    binary_state
-                                ].real
-                            else:
-                                sorted_values[i] = 0
-                        expectation_value: float = np.dot(
-                            eigenvalue,
-                            np.array(sorted_values, dtype=np.float64),
-                        )
-                        expectation_values[name] = expectation_value
-
-                    if TYPE_CHECKING:
-                        assert isinstance(observables, Measure)
-                    local_job = Job(
-                        job.job_type, circuit, job.device, observables, values
-                    )
-                    for i, obs in enumerate(observables):
-                        string = obs.pauli_string
-                        local: float = 0
-                        for monoms in string.monomials:
-                            if TYPE_CHECKING:
-                                assert isinstance(monoms.coef, (int, float))
-                            local += expectation_values[monoms.name] * monoms.coef
-                        exp_value.update({f"observable_{i}": local})
-                        errors.update({f"observable_{len(errors)}": None})
-                    results.append(Result(local_job, exp_value, errors))
-                index += 1
-        else:  # 1 run per monomials"""
         observable_results: dict[
             int,
             tuple[
@@ -600,17 +591,21 @@ def run_circuit_binding(
                     "than requested."
                 )
             for execution, context in zip(res.entries, contexts):
+                if execution.observable is not None:
+                    raise ValueError(
+                        "Braket returned an observable for a sample execution."
+                    )
                 counts = execution.counts
+                circuit, measure, values, _, result_index, _ = context
                 sample_info = []
                 for state in counts.keys():
                     sample_info.append(
                         Sample(
-                            job.circuit.nb_qubits,
+                            circuit.nb_qubits,
                             count=counts[state],
                             bin_str=state,
                         )
                     )
-                circuit, measure, values, _, result_index, _ = context
                 local_job = Job(
                     job.job_type,
                     circuit,
@@ -991,10 +986,6 @@ def _extract_braket_program_set_observables(
     job: Optional[Job],
 ) -> Result:
     """Select the observable reconstruction matching the original MPQP job."""
-    if job is not None and isinstance(job.circuit, CircuitBinding):
-        raise NotImplementedError(
-            "Retrieving Braket circuit-binding results is not supported."
-        )
     if (
         job is None
         or job.job_type != JobType.OBSERVABLE
@@ -1271,7 +1262,9 @@ def extract_result(
         raise NotImplementedError(f"Job of type {job.job_type} not handled.")
 
 
-def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Result:
+def get_result_from_aws_task_arn(
+    task_arn: str, job: Optional[Job] = None
+) -> Result | BatchResult:
     """Retrieve a remote Braket task and convert its result to MPQP.
 
     If the job is still running, we wait (blocking) until it is DONE.
@@ -1280,20 +1273,28 @@ def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Re
         task_arn: ARN of the remote AWS task.
         job: Original MPQP job. Required for observable tasks created by
             :func:`~mpqp.execution.runner.run`, to restore observable coefficients
-            and combine their expectation values.
+            and combine their expectation values. ProgramSet bindings require
+            the original job to reconstruct their execution context.
 
     Raises:
         AWSBraketRemoteExecutionError: When the status of the task is unknown.
         ValueError: If an observable task requires its original MPQP job.
-        NotImplementedError: If retrieving results for a circuit binding.
     """
     from braket.aws import AwsQuantumTask
     from braket.ir.openqasm import Program
     from braket.tasks import GateModelQuantumTaskResult
     from braket.tasks.program_set_quantum_task_result import ProgramSetQuantumTaskResult
 
-    task: QuantumTask = AwsQuantumTask(task_arn)
-    # catch an error if the id is not correct (wrong ID, wrong region, ...) ?
+    binding_contexts = None
+    if (
+        job is not None
+        and isinstance(job.circuit, CircuitBinding)
+        and job.circuit.shots
+    ):
+        program_set, binding_contexts = _prepare_braket_binding(job)
+        task: QuantumTask = AwsQuantumTask(task_arn, task_specification=program_set)
+    else:
+        task = AwsQuantumTask(task_arn)
 
     status = task.state()
 
@@ -1317,6 +1318,9 @@ def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Re
     device = AWSDevice.from_arn(device_arn)
 
     if isinstance(result, ProgramSetQuantumTaskResult):
+        if job is not None and binding_contexts is not None:
+            job.id = task_arn
+            return _extract_braket_binding_results(result, job, binding_contexts)
         parsed_result = _extract_braket_program_set_observables(result, job)
     else:
         action = result.additional_metadata.action
