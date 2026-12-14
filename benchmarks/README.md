@@ -249,6 +249,30 @@ On the same 14-qubit workload, a Windows run with Python 3.13.18 and Aer
 count access, and 325.7 MiB with sparse count access. The process peaks are
 within 2.3 MiB of each other.
 
+## VQA cost callbacks and peak memory
+
+Run each command in a fresh process with `OMP_NUM_THREADS=2` and
+`OPENBLAS_NUM_THREADS=2`. Repeat with `--cost block`, and repeat the first
+workload with `--points 32` to measure a single block.
+
+```bash
+python -m benchmarks.vqa_aer --euler --qubits 13 --points 512 --batch 64 --threads 2 --repeat 1 --cost population
+python -m benchmarks.vqa_aer --qubits 10 --all-targets --shots 512 --points 512 --batch 64 --threads 2 --repeat 1 --cost population
+```
+
+Peak RSS in MiB over two processes per setting on Windows with Python 3.13.18,
+Qiskit 2.3.1 and Aer 0.17.2:
+
+| Workload | Candidates | Rows per block at most | Population callback | Block callback |
+| --- | ---: | ---: | ---: | ---: |
+| Euler, two 13-qubit statevectors per row | 32 | 32 | 319 | 320 |
+| Euler, two 13-qubit statevectors per row | 512 | 32 | 530–531 | 326 |
+| Sampling, one 10-qubit circuit per row | 512 | 64 | 330–332 | 307–309 |
+
+Both callbacks produced the same number of costs and the same checksum of the
+ordered costs for each workload. The absolute peaks include Aer, imports and
+the retained costs.
+
 ## CMA-ES restarts under an evaluation cap
 
 Run with `cma` and the Qiskit provider installed. The Ising objective uses

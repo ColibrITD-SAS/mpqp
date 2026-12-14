@@ -667,6 +667,10 @@ def test_costs_and_residuals_use_overridden_evaluations() -> None:
     assert vqa.cost([0.0]) == 0.25
     np.testing.assert_array_equal(vqa.residuals([0.0]), [0.25])
     assert vqa.cost_batch([[0.0], [np.pi]]) == (0.5, 0.5)
+    vqa.block_cost_function = lambda _, results: np.array(
+        [row[0].expectation_values for row in results], dtype=float
+    )
+    assert vqa.cost_batch([[0.0], [np.pi]]) == (0.5, 0.5)
 
 
 @pytest.mark.parametrize("result_count", [1, 3])
@@ -687,18 +691,30 @@ def test_cost_batch_rejects_wrong_result_count(result_count: int) -> None:
         vqa.cost_batch([[0.0], [np.pi]])
 
 
-def test_population_cost_receives_vectors_and_results_in_public_order(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("by_block", [False, True])
+def test_vectorized_cost_receives_vectors_and_results_in_public_order(
+    monkeypatch: pytest.MonkeyPatch, by_block: bool
 ) -> None:
-    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 4)
+    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 6)
     vectors = [[2.0, 0.4], [0.5, -0.7], [1.0, 0.2]]
-    calls = []
+    calls: list[int] = []
+    previous_results: list[ref[Result]] = []
+    evaluate_chunk = getattr(VQAModule, "_evaluate_chunk")
+
+    def inspect_chunk(self: VQAModule, *args: Any, **kwargs: Any) -> Any:
+        if by_block and previous_results:
+            assert all(result() is None for result in previous_results)
+        return evaluate_chunk(self, *args, **kwargs)
+
+    monkeypatch.setattr(VQAModule, "_evaluate_chunk", inspect_chunk)
 
     def population_cost(
         params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
     ) -> npt.NDArray[np.float64]:
+        offset = sum(calls)
         calls.append(len(params))
-        np.testing.assert_array_equal(params, vectors)
+        np.testing.assert_array_equal(params, vectors[offset : offset + len(params)])
+        previous_results[:] = [ref(result) for row in results for result in row]
         first = np.array([row[0].expectation_values for row in results], dtype=float)
         second = np.array([row[1].probabilities[0] for row in results])
         third = np.array([row[2].expectation_values for row in results], dtype=float)
@@ -713,24 +729,76 @@ def test_population_cost_receives_vectors_and_results_in_public_order(
         DEVICE,
         parameters=[scale, theta],
         cost_function=lambda params, _: float(params[0]),
-        batch_cost_function=population_cost,
+        batch_cost_function=None if by_block else population_cost,
+        block_cost_function=population_cost if by_block else None,
     )
     assert vqa.cost(vectors[0]) == 2.0
     assert not calls
     assert vqa.cost_batch(vectors) == pytest.approx(
         [s * np.cos(t) + 3 * np.cos(t / 2) ** 2 + 5 * np.sin(t) for s, t in vectors]
     )
-    assert calls == [3]
+    assert calls == ([2, 1] if by_block else [3])
+    assert all(result() is None for result in previous_results)
     assert not vqa.result.loss_total
+
+
+def test_block_cost_matches_population_at_controlled_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit.result import Result as QiskitResult
+
+    get_counts = QiskitResult.get_counts
+
+    def controlled_counts(raw: QiskitResult, experiment: int) -> dict[str, int]:
+        counts = get_counts(raw, experiment)
+        bit = next(iter(counts))[-1]
+        assert set(counts).issubset({f"0{bit}", f"1{bit}"})
+        return {f"0{bit}": 3, f"1{bit}": 5}
+
+    monkeypatch.setattr(QiskitResult, "get_counts", controlled_counts)
+    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 2)
+    sampled = QCircuit([Ry(theta, 0), H(1), BasisMeasure([0, 1], shots=8)])
+    vectors = [[angle] for angle in (0.0, np.pi, np.pi, 0.0, np.pi)]
+
+    def cost(
+        params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
+    ) -> list[float]:
+        return [
+            angle + (8 - row[0].sparse_counts.get(0, 0)) / 8
+            for (angle,), row in zip(params, results, strict=True)
+        ]
+
+    whole = VQAModule(sampled, DEVICE, batch_cost_function=cost)
+    blocked = VQAModule(sampled, DEVICE, block_cost_function=cost)
+    assert blocked.cost_batch(vectors) == whole.cost_batch(vectors) == pytest.approx(
+        [5 / 8, np.pi + 1, np.pi + 1, 5 / 8, np.pi + 1]
+    )
 
 
 @pytest.mark.parametrize(
     "costs", [0.0, [], [1.0, 2.0], [[1.0]], [np.nan], [np.inf], [1 + 0j], ["1"]]
 )
-def test_population_cost_rejects_invalid_output(costs: Any) -> None:
-    vqa = VQAModule(circuit(), DEVICE, batch_cost_function=lambda *_: costs)
+@pytest.mark.parametrize("by_block", [False, True])
+def test_vectorized_cost_rejects_invalid_output(costs: Any, by_block: bool) -> None:
+    def cost(*_: Any) -> Any:
+        return costs
+
+    vqa = VQAModule(
+        circuit(),
+        DEVICE,
+        batch_cost_function=None if by_block else cost,
+        block_cost_function=cost if by_block else None,
+    )
     with pytest.raises(ValueError, match="Batch cost function"):
         vqa.cost_batch([[0.4]])
+
+
+def test_cannot_configure_both_vectorized_cost_callbacks() -> None:
+    def cost(*_: Any) -> list[float]:
+        return [0.0]
+
+    with pytest.raises(ValueError, match="Choose either"):
+        VQAModule(circuit(), DEVICE, batch_cost_function=cost, block_cost_function=cost)
 
 
 def test_population_cost_propagates_callback_error_after_input_validation() -> None:
@@ -877,21 +945,30 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     assert options == before
 
 
-def test_cmaes_uses_population_cost_for_every_generation() -> None:
+@pytest.mark.parametrize("by_block", [False, True])
+def test_cmaes_uses_vectorized_cost_for_every_generation(
+    monkeypatch: pytest.MonkeyPatch, by_block: bool
+) -> None:
     pytest.importorskip("cma")
+    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 2)
     tested: list[npt.NDArray[np.float64]] = []
     callbacks: list[tuple[float, ...]] = []
 
     def population_cost(
         params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
     ) -> list[float]:
-        offset = 10 * len(tested)
+        offset = 10 * (sum(map(len, tested)) // 4)
         tested.append(params.copy())
         values = [row[0].expectation_values for row in results]
         assert all(isinstance(value, float) for value in values)
         return [value + offset for value in values if isinstance(value, float)]
 
-    vqa = VQAModule(circuit(), DEVICE, batch_cost_function=population_cost)
+    vqa = VQAModule(
+        circuit(),
+        DEVICE,
+        batch_cost_function=None if by_block else population_cost,
+        block_cost_function=population_cost if by_block else None,
+    )
 
     def callback(params: OptimizerInput) -> None:
         callbacks.append(tuple(params))
@@ -906,11 +983,14 @@ def test_cmaes_uses_population_cost_for_every_generation() -> None:
             callback=callback,
         )
     )
-    assert [len(population) for population in tested] == [4, 4]
-    expected = np.concatenate([np.cos(tested[0][:, 0]), 10 + np.cos(tested[1][:, 0])])
+    assert [len(block) for block in tested] == ([2, 2, 2, 2] if by_block else [4, 4])
+    populations = np.concatenate(tested).reshape(2, 4, 1)
+    expected = np.concatenate(
+        [np.cos(populations[0, :, 0]), 10 + np.cos(populations[1, :, 0])]
+    )
     assert solution.loss_total == pytest.approx(expected)
     for offset, population, (loss, params) in zip(
-        (0, 10), tested, solution.generation_best
+        (0, 10), populations, solution.generation_best
     ):
         best = int(np.argmin(np.cos(population[:, 0])))
         assert loss == pytest.approx(offset + np.cos(population[best, 0]))

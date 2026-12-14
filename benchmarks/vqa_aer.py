@@ -4,6 +4,7 @@ import argparse
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from hashlib import sha256
 from importlib import import_module
 from statistics import median
 from time import perf_counter
@@ -171,6 +172,41 @@ def payload_bytes(result: Result) -> int:
     return sum(16 + (len(sample.bin_str) + 7) // 8 for sample in result.samples)
 
 
+def measure_costs(
+    vqa: VQAModule, points: Sequence[np.ndarray], args: argparse.Namespace
+) -> None:
+    max_rows = 0
+
+    def cost(params: np.ndarray, results: Sequence[Sequence[Result]]) -> list[float]:
+        nonlocal max_rows
+        max_rows = max(max_rows, len(params))
+        if args.euler:
+            return [sum(result.probabilities[0] for result in row) for row in results]
+        return [
+            sum(result.sparse_counts.get(0, 0) / result.shots for result in row)
+            for row in results
+        ]
+
+    if args.cost == "population":
+        vqa.batch_cost_function = cost
+    else:
+        vqa.block_cost_function = cost
+    elapsed = []
+    losses: tuple[float, ...] = ()
+    with aer_configuration(args):
+        for _ in range(args.repeat):
+            start = perf_counter()
+            losses = vqa.cost_batch(points)
+            elapsed.append(perf_counter() - start)
+            assert len(losses) == len(points)
+    digest = sha256(np.asarray(losses, dtype="<f8").tobytes()).hexdigest()
+    print(
+        f"{args.cost}: {len(losses)} costs, {max_rows} rows per callback at most, "
+        f"{peak_memory_mib():.1f} MiB peak, median {median(elapsed):.3f} s, "
+        f"SHA-256 {digest}"
+    )
+
+
 def measure(args: argparse.Namespace) -> None:
     import psutil
 
@@ -180,6 +216,10 @@ def measure(args: argparse.Namespace) -> None:
         vqa, points = psr_workload(args)
     else:
         vqa, points = sampling_workload(args)
+
+    if args.cost is not None:
+        measure_costs(vqa, points, args)
+        return
 
     process = psutil.Process()
     elapsed = []
@@ -284,6 +324,9 @@ def main() -> None:
     )
     parser.add_argument("--field", choices=("F_0", "F_1"), default="F_0")
     parser.add_argument(
+        "--cost", choices=("population", "block"), help="Measure the cost callback"
+    )
+    parser.add_argument(
         "--max-result-bytes",
         type=int,
         help="Budget for results released after each block",
@@ -306,6 +349,8 @@ def main() -> None:
         parser.error("Numeric arguments must be positive.")
     if args.experiments > args.threads:
         parser.error("Parallel experiments must fit within the thread budget.")
+    if args.cost is not None and (args.max_result_bytes is not None or args.hdes_psr):
+        parser.error("Cost measurements support the sampling and Euler workloads.")
     measure(args)
 
 

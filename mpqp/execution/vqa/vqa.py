@@ -186,14 +186,17 @@ class VQAModule:
         provider_params: Provider-specific execution configuration used by
             default for every evaluation.
         batch_cost_function: Optional post-processing for :meth:`cost_batch`,
-            including CMA-ES populations. Receives a matrix with one parameter
-            vector per row and the corresponding results in circuit order.
-            Returns one finite real cost per row, in input order. Defaults to
-            evaluating the scalar cost for each row.
+            including CMA-ES populations. Receives the full parameter matrix
+            and corresponding results in circuit order, once per population.
+            Returns one finite real cost per row, in input order.
+        block_cost_function: Optional alternative to ``batch_cost_function``
+            with the same signature. Processes each execution block as it
+            arrives. If neither callback is provided, uses the scalar cost.
 
     Raises:
         ValueError: If circuits are empty or parameters contain duplicates,
-            omit circuit symbols, are not symbols, or have ambiguous names.
+            omit circuit symbols, are not symbols, or have ambiguous names,
+            or if both batch and block cost callbacks are provided.
 
     Note:
         The module owns copies of its circuits. Recreate it when changing the
@@ -211,7 +214,10 @@ class VQAModule:
         residual_function: Optional[ResidualFunction] = None,
         provider_params: Optional[ProviderParams] = None,
         batch_cost_function: Optional[BatchCostFunction] = None,
+        block_cost_function: Optional[BatchCostFunction] = None,
     ) -> None:
+        if batch_cost_function is not None and block_cost_function is not None:
+            raise ValueError("Choose either batch_cost_function or block_cost_function.")
         binding_execution: list[BindingExecution] = []
         shared_noises = None
         if isinstance(circuits, CircuitBinding):
@@ -279,6 +285,7 @@ class VQAModule:
         self.backend = device
         self.cost_function = cost_function
         self.batch_cost_function = batch_cost_function
+        self.block_cost_function = block_cost_function
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
@@ -756,17 +763,34 @@ class VQAModule:
             One validated cost per parameter vector, in input order.
 
         Raises:
-            ValueError: If inputs are invalid or the batch cost function does
+            ValueError: If inputs are invalid or the batch or block callback does
                 not return one finite real cost per vector.
             RuntimeError: If batch evaluation returns the wrong number of results.
 
         Note:
             A batch cost function receives the full population once.
+            A block cost function receives one result block at a time during
+            local execution. It may run before a later block fails. Release
+            result references when the callback returns to bound retention.
+            Remote execution and overrides of ``evaluate_batch`` supply one
+            full-population block.
             This method does not append to optimization history.
         """
         parameter_vectors = (self._parameters(params) for params in parameter_batch)
         evaluate_batch = self.evaluate_batch
+        batch_cost = self.batch_cost_function
+        block_cost = self.block_cost_function
         if getattr(evaluate_batch, "__func__", None) is VQAModule.evaluate_batch:
+            if batch_cost is None and block_cost is not None:
+                block_losses: list[float] = []
+                for block_vectors, block_results in self._evaluate_blocks(
+                    parameter_vectors, shots, mode, provider_params
+                ):
+                    block_losses.extend(
+                        self._validated_costs(block_cost, block_vectors, block_results)
+                    )
+                    del block_results
+                return tuple(block_losses)
             evaluated = self._evaluate_batches(
                 parameter_vectors, shots, mode, provider_params
             )
@@ -783,25 +807,34 @@ class VQAModule:
                     f"{len(batch_vectors)} parameter vectors."
                 )
             evaluated = zip(batch_vectors, batch_results)
-        if self.batch_cost_function is not None:
+        callback = batch_cost if batch_cost is not None else block_cost
+        if callback is not None:
             vectors, results = zip(*evaluated)
-            costs = np.asarray(self.batch_cost_function(np.stack(vectors), results))
-            if costs.shape != (len(vectors),):
-                raise ValueError(
-                    "Batch cost function must return a 1D array with one cost per vector."
-                )
-            if costs.dtype.kind not in "iuf":
-                raise ValueError("Batch cost function must return finite real costs.")
-            losses = tuple(map(float, costs))
-            if not np.all(np.isfinite(losses)):
-                raise ValueError("Batch cost function must return finite real costs.")
-            return losses
+            return self._validated_costs(callback, vectors, results)
         if self.cost_function is not None:
             evaluated = iter(tuple(evaluated))
         return tuple(
             self._cost_from_results(vector, point_results)
             for vector, point_results in evaluated
         )
+
+    @staticmethod
+    def _validated_costs(
+        callback: BatchCostFunction,
+        vectors: Sequence[npt.NDArray[np.float64]],
+        results: Sequence[Sequence[Result]],
+    ) -> tuple[float, ...]:
+        costs = np.asarray(callback(np.stack(vectors), results))
+        if costs.shape != (len(vectors),):
+            raise ValueError(
+                "Batch cost function must return a 1D array with one cost per vector."
+            )
+        if costs.dtype.kind not in "iuf":
+            raise ValueError("Batch cost function must return finite real costs.")
+        losses = tuple(map(float, costs))
+        if not np.all(np.isfinite(losses)):
+            raise ValueError("Batch cost function must return finite real costs.")
+        return losses
 
     def residuals(
         self,

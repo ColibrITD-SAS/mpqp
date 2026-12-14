@@ -121,9 +121,14 @@ For example, to retain only the probability of outcome zero for each sample row:
         del result, block
 
 Read sample counts with ``sparse_counts`` to avoid a dense outcome table.
-``batch_cost_function`` accesses the entire population through ``cost_batch``.
-Use the iterator directly when the calculation can consume subsets of the
-population incrementally.
+``cost_batch`` returns one cost per candidate in input order. Supply
+``batch_cost_function`` when the calculation needs the entire population at once.
+When each cost depends only on its own candidate and observations, supply
+``block_cost_function`` with the same signature. It receives each local
+execution block as it becomes available, including during CMA-ES. Keep
+only the costs to release the raw results before the next block. Block sizes
+follow the engine's execution limit. Remote execution and custom
+``evaluate_batch`` implementations supply a single block.
 
 IBM fake devices evaluate expectation batches with the backend's noise model.
 With zero shots, they use the local estimator's default precision.
