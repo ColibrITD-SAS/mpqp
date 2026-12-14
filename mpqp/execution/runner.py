@@ -884,7 +884,9 @@ def _plan_remote_binding(
     if isinstance(device, IBMDevice):
         capacity = ibm.ibm_binding_capacity(binding, plan.executions)
     elif isinstance(device, QUANTINUUMDevice):
-        capacity = quantinuum._NEXUS_MAX_PROGRAMS_PER_JOB  # pyright: ignore[reportPrivateUsage]
+        capacity = (
+            quantinuum._NEXUS_MAX_PROGRAMS_PER_JOB
+        )  # pyright: ignore[reportPrivateUsage]
     elif braket_program_set:
         assert binding.shots is not None
         if provider_params is not None and braket_params is None:
@@ -902,9 +904,9 @@ def _plan_remote_binding(
         if ibm_executor is not None:
             execute = partial(ibm_executor, job)
         elif braket_program_set:
-            program_set, contexts = aws._prepare_braket_binding(  # pyright: ignore[reportPrivateUsage]
+            program_set, contexts = aws._prepare_braket_binding(
                 job
-            )
+            )  # pyright: ignore[reportPrivateUsage]
             if (
                 program_set.total_executables > capacity
                 or len(program_set.to_ir().json().encode("utf-8"))

@@ -826,8 +826,7 @@ def _submit_nexus_observable_executions(
             # operations. Counts must also follow this measurement's group order.
             grouping = context.job.measure.get_pauli_grouping()
             measurement_key = tuple(
-                tuple(monomial.name for monomial in group)
-                for group in grouping
+                tuple(monomial.name for monomial in group) for group in grouping
             )
             group_circuit_indexes = measurement_circuit_indexes.get(measurement_key)
             if group_circuit_indexes is None:
@@ -1350,7 +1349,9 @@ def submit_tket_circuits_to_nexus(
         name=f"{name}-execution-job",
         description=description,
     )
-    job._accept_remote_id(str(execute_job_ref.id))  # pyright: ignore[reportPrivateUsage]
+    job._accept_remote_id(
+        str(execute_job_ref.id)
+    )  # pyright: ignore[reportPrivateUsage]
 
     return execute_job_ref
 

@@ -122,9 +122,7 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
         rows = (vqa.evaluate([np.pi], provider_params=params),)
         expected = [-1]
     else:
-        rows = vqa.evaluate_batch(
-            [[np.pi], [0.0]], mode=mode, provider_params=params
-        )
+        rows = vqa.evaluate_batch([[np.pi], [0.0]], mode=mode, provider_params=params)
         expected = [-1, 1]
     assert [row[0].expectation_values for row in rows] == pytest.approx(expected)
     for (item,) in rows:
@@ -540,10 +538,14 @@ def test_byte_budgeted_blocks_preserve_payload_order_and_metadata(
             )
             np.testing.assert_allclose(state.probabilities, reference[0].probabilities)
             low_bit = round(angle / np.pi) % 2
-            assert samples.sparse_counts == reference[1].sparse_counts == {
-                4 + low_bit: 3,
-                6 + low_bit: 2,
-            }
+            assert (
+                samples.sparse_counts
+                == reference[1].sparse_counts
+                == {
+                    4 + low_bit: 3,
+                    6 + low_bit: 2,
+                }
+            )
             assert samples.samples == reference[1].samples
             for result, baseline in zip(row, reference, strict=True):
                 assert result.device == baseline.device
