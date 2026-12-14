@@ -217,7 +217,9 @@ class VQAModule:
         block_cost_function: Optional[BatchCostFunction] = None,
     ) -> None:
         if batch_cost_function is not None and block_cost_function is not None:
-            raise ValueError("Choose either batch_cost_function or block_cost_function.")
+            raise ValueError(
+                "Choose either batch_cost_function or block_cost_function."
+            )
         binding_execution: list[BindingExecution] = []
         shared_noises = None
         if isinstance(circuits, CircuitBinding):
