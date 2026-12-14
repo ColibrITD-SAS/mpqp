@@ -224,7 +224,9 @@ class VQAModule:
         max_result_bytes: Optional[int] = None,
     ) -> None:
         if batch_cost_function is not None and block_cost_function is not None:
-            raise ValueError("Choose either batch_cost_function or block_cost_function.")
+            raise ValueError(
+                "Choose either batch_cost_function or block_cost_function."
+            )
         if max_result_bytes is not None:
             if block_cost_function is None:
                 raise ValueError("max_result_bytes requires block_cost_function.")
@@ -814,7 +816,9 @@ class VQAModule:
             )
         else:
             if self._max_result_bytes is not None:
-                raise ValueError("max_result_bytes requires the built-in evaluate_batch.")
+                raise ValueError(
+                    "max_result_bytes requires the built-in evaluate_batch."
+                )
             batch_vectors = list(parameter_vectors)
             if not batch_vectors:
                 raise ValueError("parameter_batch must contain at least one vector.")

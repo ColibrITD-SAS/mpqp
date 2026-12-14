@@ -782,8 +782,10 @@ def test_block_cost_matches_population_at_controlled_counts(
     blocked = VQAModule(
         [sampled, exact], DEVICE, block_cost_function=cost, max_result_bytes=232
     )
-    assert blocked.cost_batch(vectors) == whole.cost_batch(vectors) == pytest.approx(
-        [5 / 8, np.pi + 2, np.pi + 2, 5 / 8, np.pi + 2]
+    assert (
+        blocked.cost_batch(vectors)
+        == whole.cost_batch(vectors)
+        == pytest.approx([5 / 8, np.pi + 2, np.pi + 2, 5 / 8, np.pi + 2])
     )
     assert calls == [2, 2, 1, 5]
 
