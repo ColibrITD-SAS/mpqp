@@ -21,28 +21,31 @@ def test_from_arn():
 @pytest.mark.parametrize(
     ("device", "circuit", "expected_instructions"),
     [
-        (
+        pytest.param(
             AWSDevice.AQT_IBEX_Q1,
             QCircuit([PRX(0.1, 0.2, 0), Rxx(0.3, 0, 1), Rz(0.4, 0)]),
             ["PRx", "XX", "Rz"],
+            id="aqt",
         ),
-        (
+        pytest.param(
             AWSDevice.IQM_GARNET,
             QCircuit([PRX(0.1, 0.2, 0), CZ(0, 1)]),
             ["PRx", "CZ"],
+            id="iqm",
         ),
-        (
+        pytest.param(
             AWSDevice.IONQ_FORTE_1,
             QCircuit([Rzz(0.1, 0, 1)]),
             ["ZZ"],
+            id="ionq",
         ),
-        (
+        pytest.param(
             AWSDevice.RIGETTI_ANKAA_3,
             QCircuit([Rx(0.1, 0), Rz(0.2, 0)]),
             ["Rx", "Rz"],
+            id="rigetti",
         ),
     ],
-    ids=["aqt", "iqm", "ionq", "rigetti"],
 )
 @pytest.mark.provider("braket")
 def test_native_gates_are_preserved_during_translation(
