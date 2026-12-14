@@ -80,7 +80,9 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
         kwargs["initial_layout"] = [2, 0] if backend is selected else [1, 0]
         return pass_manager(*args, **kwargs)
 
-    monkeypatch.setattr(preset_passmanagers, "generate_preset_pass_manager", with_layout)
+    monkeypatch.setattr(
+        preset_passmanagers, "generate_preset_pass_manager", with_layout
+    )
     submitted_targets: list[object] = []
     submitted_widths: list[int] = []
 
@@ -115,7 +117,9 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
         [result] = vqa.evaluate([np.pi], provider_params=params)
         assert result.expectation_values == pytest.approx(-1)
     else:
-        results = vqa.evaluate_batch([[np.pi], [0.0]], mode=mode, provider_params=params)
+        results = vqa.evaluate_batch(
+            [[np.pi], [0.0]], mode=mode, provider_params=params
+        )
         assert [row[0].expectation_values for row in results] == pytest.approx([-1, 1])
     [result] = vqa.evaluate([0.0], provider_params=params)
     assert result.expectation_values == pytest.approx(1)
