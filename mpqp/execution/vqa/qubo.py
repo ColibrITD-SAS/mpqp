@@ -172,7 +172,7 @@ class Qubo(ABC):
         current._degree = max(self._degree, other._degree)
         return current
 
-    def __rsub__(self, other: Union["Qubo", int, float]) -> "Qubo":
+    def __rsub__(self, other: object) -> "Qubo":
         if isinstance(other, (int, float)):
             if other == 0:
                 return -self
