@@ -2,8 +2,9 @@
 
 import argparse
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from functools import partial
 from hashlib import sha256
 from importlib import import_module
 from statistics import median
@@ -39,7 +40,9 @@ def peak_memory_mib() -> float:
     )
 
 
-def sampling_workload(args: argparse.Namespace) -> tuple[VQAModule, list[np.ndarray]]:
+def sampling_workload(
+    args: argparse.Namespace, make_module: Callable[..., VQAModule] = VQAModule
+) -> tuple[VQAModule, list[np.ndarray]]:
     theta = Symbol("theta")
     circuit = QCircuit(args.qubits)
     for _ in range(args.layers):
@@ -49,11 +52,13 @@ def sampling_workload(args: argparse.Namespace) -> tuple[VQAModule, list[np.ndar
             circuit.add(CNOT(target, target + 1))
     targets = list(range(args.qubits)) if args.all_targets else [0]
     circuit.add(BasisMeasure(targets, shots=args.shots))
-    vqa = VQAModule(circuit, IBMDevice.AER_SIMULATOR_STATEVECTOR)
+    vqa = make_module(circuit, IBMDevice.AER_SIMULATOR_STATEVECTOR)
     return vqa, list(np.linspace(0, np.pi, args.points).reshape(-1, 1))
 
 
-def euler_workload(args: argparse.Namespace) -> tuple[VQAModule, list[np.ndarray]]:
+def euler_workload(
+    args: argparse.Namespace, make_module: Callable[..., VQAModule] = VQAModule
+) -> tuple[VQAModule, list[np.ndarray]]:
     """Reproduce the quantum part of the H-DES stationary Euler population."""
     circuits = []
     parameters = []
@@ -67,7 +72,7 @@ def euler_workload(args: argparse.Namespace) -> tuple[VQAModule, list[np.ndarray
             circuit.add(CZ(target, target + 1))
         circuit.add(BasisMeasure(list(range(args.qubits)), shots=0))
         circuits.append(circuit)
-    vqa = VQAModule(circuits, IBMDevice.AER_SIMULATOR, parameters=parameters)
+    vqa = make_module(circuits, IBMDevice.AER_SIMULATOR, parameters=parameters)
     rng = np.random.default_rng(1741)
     candidates = rng.normal(0.0, 0.15, (EULER_POPULATION, len(parameters)))
     candidates[:, [0, args.qubits + 1]] += 1.0
@@ -172,9 +177,7 @@ def payload_bytes(result: Result) -> int:
     return sum(16 + (len(sample.bin_str) + 7) // 8 for sample in result.samples)
 
 
-def measure_costs(
-    vqa: VQAModule, points: Sequence[np.ndarray], args: argparse.Namespace
-) -> None:
+def measure_costs(args: argparse.Namespace) -> None:
     max_rows = 0
 
     def cost(params: np.ndarray, results: Sequence[Sequence[Result]]) -> list[float]:
@@ -188,9 +191,13 @@ def measure_costs(
         ]
 
     if args.cost == "population":
-        vqa.batch_cost_function = cost
+        make_module = partial(VQAModule, batch_cost_function=cost)
     else:
-        vqa.block_cost_function = cost
+        make_module = partial(
+            VQAModule, block_cost_function=cost, max_result_bytes=args.max_result_bytes
+        )
+    workload = euler_workload if args.euler else sampling_workload
+    vqa, points = workload(args, make_module)
     elapsed = []
     losses: tuple[float, ...] = ()
     with aer_configuration(args):
@@ -210,16 +217,16 @@ def measure_costs(
 def measure(args: argparse.Namespace) -> None:
     import psutil
 
+    if args.cost is not None:
+        measure_costs(args)
+        return
+
     if args.euler:
         vqa, points = euler_workload(args)
     elif args.hdes_psr:
         vqa, points = psr_workload(args)
     else:
         vqa, points = sampling_workload(args)
-
-    if args.cost is not None:
-        measure_costs(vqa, points, args)
-        return
 
     process = psutil.Process()
     elapsed = []
@@ -349,8 +356,10 @@ def main() -> None:
         parser.error("Numeric arguments must be positive.")
     if args.experiments > args.threads:
         parser.error("Parallel experiments must fit within the thread budget.")
-    if args.cost is not None and (args.max_result_bytes is not None or args.hdes_psr):
+    if args.cost is not None and args.hdes_psr:
         parser.error("Cost measurements support the sampling and Euler workloads.")
+    if args.cost == "population" and args.max_result_bytes is not None:
+        parser.error("Use --cost block to apply a result byte budget to a cost callback.")
     measure(args)
 
 

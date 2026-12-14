@@ -192,11 +192,17 @@ class VQAModule:
         block_cost_function: Optional alternative to ``batch_cost_function``
             with the same signature. Processes each execution block as it
             arrives. If neither callback is provided, uses the scalar cost.
+        max_result_bytes: Optional numeric result payload limit for blocks
+            passed to ``block_cost_function``. Defaults to the circuit-count
+            limit alone. An explicit budget requires local IBM Aer statevectors
+            or samples and the built-in ``evaluate_batch``. See
+            :meth:`iter_evaluate_batches` for payload accounting.
 
     Raises:
         ValueError: If circuits are empty or parameters contain duplicates,
             omit circuit symbols, are not symbols, or have ambiguous names,
-            or if both batch and block cost callbacks are provided.
+            if both batch and block cost callbacks are provided, or if a result
+            budget is invalid or supplied without a block cost function.
 
     Note:
         The module owns copies of its circuits. Recreate it when changing the
@@ -215,9 +221,15 @@ class VQAModule:
         provider_params: Optional[ProviderParams] = None,
         batch_cost_function: Optional[BatchCostFunction] = None,
         block_cost_function: Optional[BatchCostFunction] = None,
+        max_result_bytes: Optional[int] = None,
     ) -> None:
         if batch_cost_function is not None and block_cost_function is not None:
             raise ValueError("Choose either batch_cost_function or block_cost_function.")
+        if max_result_bytes is not None:
+            if block_cost_function is None:
+                raise ValueError("max_result_bytes requires block_cost_function.")
+            if type(max_result_bytes) is not int or max_result_bytes <= 0:
+                raise ValueError("max_result_bytes must be a positive integer.")
         binding_execution: list[BindingExecution] = []
         shared_noises = None
         if isinstance(circuits, CircuitBinding):
@@ -286,6 +298,7 @@ class VQAModule:
         self.cost_function = cost_function
         self.batch_cost_function = batch_cost_function
         self.block_cost_function = block_cost_function
+        self._max_result_bytes = max_result_bytes
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
@@ -764,7 +777,8 @@ class VQAModule:
 
         Raises:
             ValueError: If inputs are invalid or the batch or block callback does
-                not return one finite real cost per vector.
+                not return one finite real cost per vector. A result budget
+                must fit one complete candidate at the effective shot count.
             RuntimeError: If batch evaluation returns the wrong number of results.
 
         Note:
@@ -772,8 +786,8 @@ class VQAModule:
             A block cost function receives one result block at a time during
             local execution. It may run before a later block fails. Release
             result references when the callback returns to bound retention.
-            Remote execution and overrides of ``evaluate_batch`` supply one
-            full-population block.
+            Without a result budget, remote execution and overrides of
+            ``evaluate_batch`` supply one full-population block.
             This method does not append to optimization history.
         """
         parameter_vectors = (self._parameters(params) for params in parameter_batch)
@@ -784,7 +798,11 @@ class VQAModule:
             if batch_cost is None and block_cost is not None:
                 block_losses: list[float] = []
                 for block_vectors, block_results in self._evaluate_blocks(
-                    parameter_vectors, shots, mode, provider_params
+                    parameter_vectors,
+                    shots,
+                    mode,
+                    provider_params,
+                    self._max_result_bytes,
                 ):
                     block_losses.extend(
                         self._validated_costs(block_cost, block_vectors, block_results)
@@ -795,6 +813,8 @@ class VQAModule:
                 parameter_vectors, shots, mode, provider_params
             )
         else:
+            if self._max_result_bytes is not None:
+                raise ValueError("max_result_bytes requires the built-in evaluate_batch.")
             batch_vectors = list(parameter_vectors)
             if not batch_vectors:
                 raise ValueError("parameter_batch must contain at least one vector.")

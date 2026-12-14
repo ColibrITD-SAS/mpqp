@@ -273,6 +273,19 @@ Both callbacks produced the same number of costs and the same checksum of the
 ordered costs for each workload. The absolute peaks include Aer, imports and
 the retained costs.
 
+To compare the circuit-count limit with a numeric result budget, run each
+command in a fresh process, then repeat without `--max-result-bytes`.
+
+```bash
+python -m benchmarks.vqa_aer --euler --qubits 15 --points 48 --threads 1 --repeat 1 --cost block --max-result-bytes 9437184
+python -m benchmarks.vqa_aer --qubits 11 --all-targets --shots 1024 --points 48 --threads 1 --repeat 1 --cost block --max-result-bytes 139264
+```
+
+The budgets fit six pairs of exact statevectors and seven sampled candidates
+per block, respectively. Changing Aer batch sizes can change the counts
+observed at a fixed seed. The controlled-counts test in
+`tests/execution/test_vqa.py` checks cost equality with fixed observations.
+
 ## CMA-ES restarts under an evaluation cap
 
 Run with `cma` and the Qiskit provider installed. The Ising objective uses

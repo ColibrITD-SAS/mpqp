@@ -671,6 +671,14 @@ def test_costs_and_residuals_use_overridden_evaluations() -> None:
         [row[0].expectation_values for row in results], dtype=float
     )
     assert vqa.cost_batch([[0.0], [np.pi]]) == (0.5, 0.5)
+    budgeted = CalibratedVQA(
+        circuit(),
+        DEVICE,
+        block_cost_function=vqa.block_cost_function,
+        max_result_bytes=96,
+    )
+    with pytest.raises(ValueError, match="requires the built-in evaluate_batch"):
+        budgeted.cost_batch([[0.0], [np.pi]])
 
 
 @pytest.mark.parametrize("result_count", [1, 3])
@@ -756,23 +764,48 @@ def test_block_cost_matches_population_at_controlled_counts(
         return {f"0{bit}": 3, f"1{bit}": 5}
 
     monkeypatch.setattr(QiskitResult, "get_counts", controlled_counts)
-    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 2)
     sampled = QCircuit([Ry(theta, 0), H(1), BasisMeasure([0, 1], shots=8)])
+    exact = QCircuit([Ry(theta, 0)])
     vectors = [[angle] for angle in (0.0, np.pi, np.pi, 0.0, np.pi)]
+    calls: list[int] = []
 
     def cost(
         params: npt.NDArray[np.float64], results: Sequence[Sequence[Result]]
     ) -> list[float]:
+        calls.append(len(params))
         return [
-            angle + (8 - row[0].sparse_counts.get(0, 0)) / 8
-            for (angle,), row in zip(params, results, strict=True)
+            angle + (8 - samples.sparse_counts.get(0, 0)) / 8 + state.probabilities[1]
+            for (angle,), (samples, state) in zip(params, results, strict=True)
         ]
 
-    whole = VQAModule(sampled, DEVICE, batch_cost_function=cost)
-    blocked = VQAModule(sampled, DEVICE, block_cost_function=cost)
-    assert blocked.cost_batch(vectors) == whole.cost_batch(vectors) == pytest.approx(
-        [5 / 8, np.pi + 1, np.pi + 1, 5 / 8, np.pi + 1]
+    whole = VQAModule([sampled, exact], DEVICE, batch_cost_function=cost)
+    blocked = VQAModule(
+        [sampled, exact], DEVICE, block_cost_function=cost, max_result_bytes=232
     )
+    assert blocked.cost_batch(vectors) == whole.cost_batch(vectors) == pytest.approx(
+        [5 / 8, np.pi + 2, np.pi + 2, 5 / 8, np.pi + 2]
+    )
+    assert calls == [2, 2, 1, 5]
+
+
+def test_budgeted_block_cost_rejects_oversized_candidate_before_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit_aer import AerSimulator
+
+    callback = Mock(side_effect=AssertionError)
+    run = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(AerSimulator, "run", run)
+    vqa = VQAModule(
+        QCircuit([Ry(theta, 1), BasisMeasure([1], shots=1)]),
+        DEVICE,
+        block_cost_function=callback,
+        max_result_bytes=95,
+    )
+    with pytest.raises(ValueError, match=r"must fit one result row \(96 bytes\)"):
+        vqa.cost_batch([[0.0]], shots=0)
+    run.assert_not_called()
+    callback.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -946,11 +979,8 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
 
 
 @pytest.mark.parametrize("by_block", [False, True])
-def test_cmaes_uses_vectorized_cost_for_every_generation(
-    monkeypatch: pytest.MonkeyPatch, by_block: bool
-) -> None:
+def test_cmaes_uses_vectorized_cost_for_every_generation(by_block: bool) -> None:
     pytest.importorskip("cma")
-    monkeypatch.setattr("mpqp.execution.vqa.vqa._LOCAL_BATCH_EXECUTIONS", 2)
     tested: list[npt.NDArray[np.float64]] = []
     callbacks: list[tuple[float, ...]] = []
 
@@ -959,15 +989,14 @@ def test_cmaes_uses_vectorized_cost_for_every_generation(
     ) -> list[float]:
         offset = 10 * (sum(map(len, tested)) // 4)
         tested.append(params.copy())
-        values = [row[0].expectation_values for row in results]
-        assert all(isinstance(value, float) for value in values)
-        return [value + offset for value in values if isinstance(value, float)]
+        return [float(2 * row[0].probabilities[0] - 1 + offset) for row in results]
 
     vqa = VQAModule(
-        circuit(),
+        QCircuit([Ry(theta, 0)]),
         DEVICE,
         batch_cost_function=None if by_block else population_cost,
         block_cost_function=population_cost if by_block else None,
+        max_result_bytes=96 if by_block else None,
     )
 
     def callback(params: OptimizerInput) -> None:
