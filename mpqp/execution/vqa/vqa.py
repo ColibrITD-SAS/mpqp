@@ -604,11 +604,15 @@ class VQAModule:
                             )
                     else:
                         notify = partial(record, positions)
-                        job._on_remote_accept = notify  # pyright: ignore[reportPrivateUsage]
+                        job._on_remote_accept = (
+                            notify  # pyright: ignore[reportPrivateUsage]
+                        )
                         try:
                             batch = chunk.execute()
                         finally:
-                            job._on_remote_accept = None  # pyright: ignore[reportPrivateUsage]
+                            job._on_remote_accept = (
+                                None  # pyright: ignore[reportPrivateUsage]
+                            )
                     for item, source in zip(batch, chunk.source_circuits):
                         item.input_circuit = source
                     store(batch, positions)

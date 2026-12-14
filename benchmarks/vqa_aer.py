@@ -217,7 +217,9 @@ def measure(args: argparse.Namespace) -> None:
                 rows = 0
                 start = perf_counter()
                 for block in result_blocks(vqa, points, args):
-                    payload = sum(payload_bytes(result) for row in block for result in row)
+                    payload = sum(
+                        payload_bytes(result) for row in block for result in row
+                    )
                     peak_payload = max(peak_payload, payload)
                     if args.max_result_bytes is None:
                         live_rss.append(process.memory_info().rss / 2**20)
@@ -235,7 +237,9 @@ def measure(args: argparse.Namespace) -> None:
                     live_rss.append(process.memory_info().rss / 2**20)
         peak = peak_memory_mib()
     if args.euler or args.hdes_psr:
-        reference_count = min(len(points), EULER_POPULATION) if args.euler else len(points)
+        reference_count = (
+            min(len(points), EULER_POPULATION) if args.euler else len(points)
+        )
         validate_statevectors(vqa, points, args, reference_count)
 
     executions = circuit_count * len(points)
