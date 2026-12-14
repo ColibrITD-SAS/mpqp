@@ -35,6 +35,7 @@ from mpqp import (
     JobType,
     QCircuit,
     Result,
+    get_remote_result,
     run,
 )
 from mpqp.execution._execution_context import ExecutionContext
@@ -240,6 +241,7 @@ def test_ibm_session_preserves_instance_and_options(
     )
     remote_job = Mock()
     remote_job.job_id.return_value = "session-job"
+    remote_job.backend.return_value = SimpleNamespace(name="ibm_fez")
     remote_job.result.return_value = PrimitiveResult([data])
     primitive = Mock()
     primitive.options = SimpleNamespace()
@@ -258,6 +260,20 @@ def test_ibm_session_preserves_instance_and_options(
         )
         assert job_id == "session-job"
         remote_job.result.assert_not_called()
+        service = Mock()
+        service.job.return_value = remote_job
+        monkeypatch.setattr(ibm_provider, "get_QiskitRuntimeService", lambda: service)
+        recovered = get_remote_result(job)
+        service.job.assert_called_once_with(job_id)
+        service.jobs.assert_not_called()
+        assert isinstance(recovered, Result)
+        assert recovered.shots == shots
+        assert recovered.job.id == job_id
+        assert recovered.job.status == JobStatus.DONE
+        if observable:
+            assert recovered.expectation_values == pytest.approx(1.0)
+        else:
+            assert recovered.counts == [shots, 0]
     else:
         result = run(
             circuit, device, provider_params=params, mode=ExecutionMode.SESSION
@@ -279,6 +295,51 @@ def test_ibm_session_preserves_instance_and_options(
     prepared = EstimatorPub.coerce(payload).circuit if observable else payload
     assert isinstance(prepared, QuantumCircuit)
     assert prepared.num_qubits == backend.num_qubits
+
+
+@pytest.mark.provider("qiskit")
+def test_ibm_recovers_ordinary_batch_by_parent_id(monkeypatch: pytest.MonkeyPatch):
+    service = Mock()
+    remote_job = service.job.return_value
+    remote_job.status.return_value = "DONE"
+    remote_job.backend.return_value = SimpleNamespace(name="ibm_fez")
+    remote_job.result.return_value = PrimitiveResult(
+        [
+            PubResult(DataBin(evs=np.array([value])), metadata={"shots": shots})
+            for value, shots in [(-1.0, 32), (1.0, 128)]
+        ]
+    )
+    monkeypatch.setattr(ibm_provider, "get_QiskitRuntimeService", lambda: service)
+
+    batch = get_remote_result("parent-job", IBMDevice.IBM_FEZ)
+
+    service.job.assert_called_once_with("parent-job")
+    service.jobs.assert_not_called()
+    assert isinstance(batch, BatchResult)
+    assert [item.expectation_values for item in batch] == pytest.approx([-1, 1])
+    assert [item.shots for item in batch] == [32, 128]
+    assert all(item.job.id == "parent-job" for item in batch)
+    assert all(item.job.status == JobStatus.DONE for item in batch)
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize("observable", [False, True], ids=["sampler", "estimator"])
+def test_ibm_vectorized_recovery_requires_context(
+    monkeypatch: pytest.MonkeyPatch, observable: bool
+):
+    service = Mock()
+    data = (
+        PubResult(DataBin(evs=np.array([[1.0], [-1.0]]), shape=(2, 1)))
+        if observable
+        else SamplerPubResult(
+            DataBin(c=BitArray.from_samples(["0", "1"]).reshape(2, 1), shape=(2,))
+        )
+    )
+    service.job.return_value.result.return_value = PrimitiveResult([data])
+    monkeypatch.setattr(ibm_provider, "get_QiskitRuntimeService", lambda: service)
+
+    with pytest.raises(NotImplementedError, match="original execution context"):
+        get_remote_result("binding-job", IBMDevice.IBM_FEZ)
 
 
 @pytest.mark.provider("qiskit")

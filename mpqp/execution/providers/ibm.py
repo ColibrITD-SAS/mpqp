@@ -216,9 +216,10 @@ def _prepare_ibm_binding(
 
 
 def _extract_ibm_binding_results(
-    estimator_result: Sequence[Any],
+    primitive_result: Sequence[Any],
     binding: _IBMEstimatorBinding | _IBMSamplerBinding,
     device: IBMDevice,
+    job_id: str,
 ) -> BatchResult:
     """Restore one MPQP result for every execution in a submitted binding."""
     from qiskit.primitives import PubResult, SamplerPubResult
@@ -226,10 +227,10 @@ def _extract_ibm_binding_results(
 
     indexed_results: list[tuple[int, Result]] = []
     if isinstance(binding, _IBMSamplerBinding):
-        if len(estimator_result) != len(binding.contexts):
+        if len(primitive_result) != len(binding.contexts):
             raise ValueError("IBM Sampler result count does not match the binding.")
         for provider_result, (context, indices) in zip(
-            estimator_result, binding.contexts
+            primitive_result, binding.contexts
         ):
             data = provider_result.data
             if data.shape != (len(indices),):
@@ -248,6 +249,8 @@ def _extract_ibm_binding_results(
                 row_job = Job(
                     JobType.SAMPLE, executable, context.device, mode=context.mode
                 )
+                row_job.id = job_id
+                row_job.status = JobStatus.DONE
                 extracted = extract_result(sliced, row_job, device)
                 if not isinstance(extracted, Result):
                     raise TypeError("An IBM Sampler PUB row must return one Result.")
@@ -258,7 +261,7 @@ def _extract_ibm_binding_results(
 
     for pub_index, contexts in enumerate(binding.contexts):
         offset = 0
-        provider_result = estimator_result[pub_index]
+        provider_result = primitive_result[pub_index]
         parameterized = len(cast(tuple[Any, ...], binding.pubs[pub_index])) > 2
         for context_index, context in enumerate(contexts):
             context_job = context.job
@@ -286,6 +289,8 @@ def _extract_ibm_binding_results(
                 metadata=provider_result.metadata,
             )
             offset += count
+            context_job.id = job_id
+            context_job.status = JobStatus.DONE
             extracted = extract_result(sliced_result, context_job, device)
             if isinstance(extracted, BatchResult):
                 for result in extracted.results:
@@ -1280,6 +1285,7 @@ def _submit_remote_ibm(
 
     check_job_compatibility(job)
     runtime_target = session if session is not None else backend
+    runtime_options = qiskit_params.get_options() if qiskit_params is not None else {}
 
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
@@ -1289,11 +1295,11 @@ def _submit_remote_ibm(
             _binding if _binding is not None else _prepare_ibm_binding(job, backend)
         )
         if isinstance(binding, _IBMSamplerBinding):
-            sampler = Runtime_Sampler(mode=runtime_target)
+            sampler = Runtime_Sampler(mode=runtime_target, options=runtime_options)
             ibm_job = sampler.run(binding.pubs, shots=binding.shots)
             job.id = ibm_job.job_id()
             return job.id, ibm_job
-        estimator = Runtime_Estimator(mode=runtime_target)
+        estimator = Runtime_Estimator(mode=runtime_target, options=runtime_options)
         twirling = getattr(estimator.options, "twirling", None)
         if twirling is not None:
             twirling.enable_gates = False
@@ -1308,11 +1314,7 @@ def _submit_remote_ibm(
     meas = job.measure
     if TYPE_CHECKING:
         assert isinstance(job.circuit, QCircuit)
-    if qiskit_params is None:
-        qiskit_params = QiskitParams()
-
     qiskit_circ = _prepare_remote_ibm_circuit(job, backend)
-    runtime_options = qiskit_params.get_options()
 
     if TYPE_CHECKING:
         assert isinstance(qiskit_circ, QuantumCircuit)
@@ -1510,13 +1512,14 @@ def run_remote_ibm(
         if isinstance(job.circuit, CircuitBinding)
         else None
     )
-    _, remote_job = _submit_remote_ibm(job, backend, qiskit_params, _binding=binding)
+    job_id, remote_job = _submit_remote_ibm(job, backend, qiskit_params, _binding=binding)
     ibm_result = remote_job.result()
+    job.status = JobStatus.DONE
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
 
     if binding is not None:
-        return _extract_ibm_binding_results(ibm_result, binding, job.device)
+        return _extract_ibm_binding_results(ibm_result, binding, job.device, job_id)
 
     result = extract_result(ibm_result, job, job.device)
     if not isinstance(result, Result):
@@ -1545,7 +1548,7 @@ def run_remote_ibm_session(
         else None
     )
     session = get_or_create_ibm_session(backend)
-    _, remote_job = submit_remote_ibm_session(
+    job_id, remote_job = submit_remote_ibm_session(
         job, session, backend, qiskit_params, _binding=binding
     )
     ibm_result = remote_job.result()
@@ -1553,7 +1556,7 @@ def run_remote_ibm_session(
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
     if binding is not None:
-        return _extract_ibm_binding_results(ibm_result, binding, job.device)
+        return _extract_ibm_binding_results(ibm_result, binding, job.device, job_id)
     result = extract_result(ibm_result, job, job.device)
     if not isinstance(result, Result):
         raise TypeError("A single IBM session job must return a Result.")
@@ -1994,30 +1997,21 @@ def extract_result(
             raise NotImplementedError(f"Result type {type(result)} not handled")
 
 
-def get_result_from_ibm_job_id(job_id: str) -> Result:
-    """Retrieves from IBM remote platform and parse the result of the job_id
-    given in parameter. If the job is still running, we wait (blocking) until it
-    is ``DONE``.
+def get_result_from_ibm_job_id(job_id: str) -> Result | BatchResult:
+    """Retrieve completed IBM Runtime results by their parent job ID.
 
-    Args:
-        job_id: Id of the remote IBM job.
-
-    Returns:
-        The result (or batch of result) converted to our format.
+    Vectorized circuit bindings require their original execution context.
     """
-    from qiskit.providers import BackendV2
+    from qiskit.primitives import PrimitiveResult
+    from qiskit_ibm_runtime.exceptions import RuntimeJobNotFound
 
     connector = get_QiskitRuntimeService()
-    ibm_job = (
-        connector.job(job_id)
-        if job_id in [job.job_id() for job in connector.jobs()]
-        else None
-    )
-
-    if ibm_job is None:
+    try:
+        ibm_job = connector.job(job_id)
+    except RuntimeJobNotFound as exc:
         raise IBMRemoteExecutionError(
             f"Job with id {job_id} was not found on this account."
-        )
+        ) from exc
 
     status = ibm_job.status()
     if status in ["CANCELLED", "ERROR"]:
@@ -2025,18 +2019,25 @@ def get_result_from_ibm_job_id(job_id: str) -> Result:
             f"Trying to retrieve an IBM result for a job in status {status}"
         )
 
-    # If the job is finished, it will get the result, if still running it is block until it finishes
-    result = ibm_job.result()
+    raw_result = ibm_job.result()
+    if isinstance(raw_result, PrimitiveResult):
+        for index in range(len(raw_result)):
+            data = raw_result[index].data
+            evs = getattr(data, "evs", None)
+            if (evs is not None and evs.ndim > 1) or (evs is None and data.shape):
+                raise NotImplementedError(
+                    "IBM vectorized binding results require the original "
+                    "execution context for retrieval."
+                )
     backend = ibm_job.backend()
     if TYPE_CHECKING:
         assert isinstance(backend, BackendV2)
     ibm_device = IBMDevice(backend.name)
 
-    result = extract_result(result, None, ibm_device)
-    if TYPE_CHECKING:
-        assert isinstance(result, Result)
-    result.job.id = job_id
-    result.job.status = JobStatus.DONE
+    result = extract_result(raw_result, None, ibm_device)
+    for item in result.results if isinstance(result, BatchResult) else [result]:
+        item.job.id = job_id
+        item.job.status = JobStatus.DONE
     return result
 
 

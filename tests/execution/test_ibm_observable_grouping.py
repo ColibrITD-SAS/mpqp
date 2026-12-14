@@ -76,12 +76,14 @@ def test_binding_groups_commuting_observables(
         assert pub.parameter_values.shape == (2, 1)
         assert pub.shape == (2, 3)
 
-    raw = estimator.run(prepared.pubs, precision=0.125).result()
+    local_job = estimator.run(prepared.pubs, precision=0.125)
+    raw = local_job.result()
     result = _extract_ibm_binding_results(
-        [raw[index] for index in range(len(raw))], prepared, device
+        [raw[index] for index in range(len(raw))], prepared, device, local_job.job_id()
     )
     assert len(result.results) == 2
     for index, item in enumerate(result.results):
+        assert item.job.id == local_job.job_id()
         expected = {
             "first": -1.0 if parameterized and index == 1 else 1.0,
             "second": 1.0,

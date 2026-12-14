@@ -50,6 +50,8 @@ def get_remote_result(
 
     Note:
         Retrieving results for jobs with multiple remote ids is not supported.
+        IBM Runtime retrieval by ID supports ordinary, non-vectorized PUBs.
+        Vectorized circuit bindings require the original execution context.
         Braket observable tasks created by :func:`~mpqp.execution.runner.run`
         require the original :class:`~mpqp.execution.job.Job`, rather than only
         its ARN, to reconstruct the requested observables.

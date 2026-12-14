@@ -12,8 +12,9 @@ from sympy import Symbol
 
 from mpqp import BasisMeasure, BindingMode, CircuitBinding, IBMDevice, QCircuit
 from mpqp.core._types import BindingParameters
-from mpqp.execution.job import ExecutionMode, Job, JobType
+from mpqp.execution.job import ExecutionMode, Job, JobStatus, JobType
 from mpqp.execution.providers import ibm
+from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.runner import run
 from mpqp.execution.simulated_devices import IBMSimulatedDevice
 from mpqp.gates import P, Ry, X
@@ -199,6 +200,13 @@ def test_remote_sample_binding(
     session = object()
     submitted = []
     translations = []
+    options = {"environment": {"private": True, "job_tags": ["sample-binding"]}}
+    params = QiskitParams(instance="requested-instance", options=options)
+
+    def get_backend(device: IBMDevice, instance: str) -> SimpleNamespace:
+        assert device is IBMDevice.IBM_LEAST_BUSY
+        assert instance == "requested-instance"
+        return backend
 
     def translate(
         circuit: QCircuit, device: IBMDevice, backend_sim: object
@@ -215,10 +223,12 @@ def test_remote_sample_binding(
         return translated
 
     class LocalSampler:
-        def __init__(self, mode: object) -> None:
+        def __init__(self, mode: object, options: dict[str, Any]) -> None:
             assert mode is (
                 session if mode_expected == ExecutionMode.SESSION else backend
             )
+            assert options == params.options
+            assert options is not params.options
 
         def run(self, pubs: Sequence[SamplerPubLike], shots: int) -> SimpleNamespace:
             submitted.append((pubs, shots))
@@ -227,10 +237,10 @@ def test_remote_sample_binding(
 
     mode_expected = mode
     monkeypatch.setattr(QCircuit, "transpiled_for_device", translate)
-    monkeypatch.setattr(ibm, "get_backend", lambda *args: backend)
+    monkeypatch.setattr(ibm, "get_backend", get_backend)
     monkeypatch.setattr(connection, "get_or_create_ibm_session", lambda *args: session)
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", LocalSampler)
-    result = run(binding, IBMDevice.IBM_LEAST_BUSY, mode=mode)
+    result = run(binding, IBMDevice.IBM_LEAST_BUSY, mode=mode, provider_params=params)
     assert len(submitted) == 1
     assert len(translations) == 1
     [(pubs, shots)] = submitted
@@ -247,6 +257,9 @@ def test_remote_sample_binding(
         [0, 0, 0, 32],
     ]
     assert all(r.shots == 32 for r in result.results)
+    assert all(r.job.id == "local-only" for r in result.results)
+    assert all(r.job.status == JobStatus.DONE for r in result.results)
+    assert params.options == options
     assert all(s.nb_qubits == 2 for r in result.results for s in r.samples)
     assert circuit.variables() == {theta, phase}
     assert circuit.measurements == []
@@ -333,7 +346,10 @@ def test_sample_binding_mixed_registers_and_numeric_circuits() -> None:
     assert isinstance(prepared, ibm._IBMSamplerBinding)
     raw = StatevectorSampler(seed=123).run(prepared.pubs).result()
     results = ibm._extract_ibm_binding_results(
-        [raw[index] for index in range(len(raw))], prepared, IBMDevice.AER_SIMULATOR
+        [raw[index] for index in range(len(raw))],
+        prepared,
+        IBMDevice.AER_SIMULATOR,
+        "local-only",
     )
     assert [r.counts for r in results.results] == [
         [0, 16],
@@ -365,7 +381,9 @@ def test_sampler_prepares_current_circuit_measurement_and_target() -> None:
         assert isinstance(prepared, ibm._IBMSamplerBinding)
         [pub] = prepared.pubs
         raw = StatevectorSampler(seed=123).run([pub]).result()
-        result = ibm._extract_ibm_binding_results([raw[0]], prepared, IBMDevice.IBM_FEZ)
+        result = ibm._extract_ibm_binding_results(
+            [raw[0]], prepared, IBMDevice.IBM_FEZ, "local-only"
+        )
         return SamplerPub.coerce(pub).circuit.num_qubits, result[0].counts
 
     assert sample() == (2, [0, 16])

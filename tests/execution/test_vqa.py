@@ -23,7 +23,7 @@ from mpqp import (
     run,
 )
 from mpqp.execution.devices import AvailableDevice
-from mpqp.execution.job import ExecutionMode
+from mpqp.execution.job import ExecutionMode, JobStatus
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import BatchResult, Result
 from mpqp.execution.simulated_devices import IBMSimulatedDevice
@@ -83,9 +83,12 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
     monkeypatch.setattr(preset_passmanagers, "generate_preset_pass_manager", with_layout)
     submitted_targets: list[object] = []
     submitted_widths: list[int] = []
+    options = {"environment": {"private": True, "job_tags": ["vqa"]}}
 
     class OfflineEstimator:
-        def __init__(self, mode: object):
+        def __init__(self, mode: object, options: dict[str, Any]):
+            assert options == params.options
+            assert options is not params.options
             submitted_targets.append(mode)
             self.options = SimpleNamespace()
 
@@ -97,7 +100,7 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
             submitted_widths.append(pub.circuit.num_qubits)
             raw = StatevectorEstimator().run([pub]).result()
             remote_job = Mock()
-            remote_job.job_id.return_value = "offline-vqa"
+            remote_job.job_id.return_value = f"offline-vqa-{len(submitted_widths)}"
             remote_job.result.return_value = [
                 PubResult(raw[0].data, {"shots": self.options.default_shots})
             ]
@@ -110,15 +113,23 @@ def test_remote_vqa_prepares_for_the_selected_ibm_target(
     vqa = VQAModule(source, device)
     fallback_lookup.assert_not_called()
     selected_lookup.assert_not_called()
-    params = QiskitParams(instance="explicit-instance")
+    params = QiskitParams(instance="explicit-instance", options=options)
     if mode == ExecutionMode.JOB:
-        [result] = vqa.evaluate([np.pi], provider_params=params)
-        assert result.expectation_values == pytest.approx(-1)
+        rows = (vqa.evaluate([np.pi], provider_params=params),)
+        expected = [-1]
     else:
-        results = vqa.evaluate_batch([[np.pi], [0.0]], mode=mode, provider_params=params)
-        assert [row[0].expectation_values for row in results] == pytest.approx([-1, 1])
+        rows = vqa.evaluate_batch([[np.pi], [0.0]], mode=mode, provider_params=params)
+        expected = [-1, 1]
+    assert [row[0].expectation_values for row in rows] == pytest.approx(expected)
+    for (item,) in rows:
+        assert item.shots == 128
+        assert item.job.id == "offline-vqa-1"
+        assert item.job.status == JobStatus.DONE
     [result] = vqa.evaluate([0.0], provider_params=params)
     assert result.expectation_values == pytest.approx(1)
+    assert result.shots == 128
+    assert result.job.id == "offline-vqa-2"
+    assert params.options == options
     assert submitted_widths == [3, 2]
     if mode == ExecutionMode.SESSION:
         session_lookup.assert_called_once_with(selected)
