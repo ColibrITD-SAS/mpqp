@@ -16,6 +16,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
     if TYPE_CHECKING:
         from qiskit import QuantumCircuit
         from qiskit.primitives.containers import EstimatorPubLike, SamplerPubLike
+        from qiskit.providers import BackendV2
 
         from mpqp.core.binding import BindingExecution, CircuitBinding
         from mpqp.core.circuit import QCircuit
@@ -232,6 +233,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         transpile: bool = True,
         resolved: "list[BindingExecution] | None" = None,
         translated: "dict[int, QuantumCircuit] | None" = None,
+        backend: "BackendV2 | None" = None,
     ) -> "list[tuple[EstimatorPubLike, list[ExecutionContext]]]":
         """Group binding executions into estimator inputs and result contexts.
 
@@ -244,6 +246,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
             resolved: Executions already resolved for this run. When omitted,
                 the binding is resolved during translation.
             translated: Circuits already prepared for these executions, by object ID.
+            backend: Selected Runtime backend. Compile fresh circuits for its target.
 
         Returns:
             Estimator inputs paired with their ordered execution contexts.
@@ -269,7 +272,7 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
         if translated is None:
             translated = (
                 translate_binding_circuits(binding, device)
-                if transpile and not is_fake_backend
+                if transpile and not is_fake_backend and backend is None
                 else {}
             )
 
@@ -293,10 +296,10 @@ if InstalledProviders.QISKIT in _INSTALLED_MPQP_PROVIDERS:
 
             if not transpile:
                 q_c = circuit.to_other_language(Language.QISKIT)
-            elif is_fake_backend:
+            elif is_fake_backend or backend is not None:
                 executable = contexts[0].job.circuit
                 assert isinstance(executable, QCircuit)
-                q_c = executable.to_other_device(device)
+                q_c = executable.to_other_device(device, backend_sim=backend)
             else:
                 q_c = translated.get(id(circuit))
             if q_c is None:

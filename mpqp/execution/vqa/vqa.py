@@ -26,6 +26,7 @@ from mpqp.core.instruction.measurement.basis_measure import BasisMeasure
 from mpqp.execution.devices import (
     ATOSDevice,
     AvailableDevice,
+    IBMDevice,
 )
 from mpqp.execution.job import ExecutionMode, JobType
 from mpqp.execution.providers.providers_params import ProviderParams, QiskitParams
@@ -236,7 +237,10 @@ class VQAModule:
         self.residual_function = residual_function
         self.provider_params = provider_params
         self.result = VQAResult()
-        if not isinstance(device, ATOSDevice):
+        if not (
+            isinstance(device, ATOSDevice)
+            or (isinstance(device, IBMDevice) and device.is_remote())
+        ):
             for circuit in owned_circuits:
                 circuit.transpiled_for_device(device)
 

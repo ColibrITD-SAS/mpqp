@@ -204,6 +204,7 @@ def _prepare_ibm_binding(
         job.circuit,
         job.device,
         resolved=job._get_binding_executions(),  # pyright: ignore[reportPrivateUsage]
+        backend=backend,
     )
     pubs = [pub for pub, _ in translated]
     contexts = [context for _, context in translated]
@@ -1369,12 +1370,10 @@ def _resolve_remote_ibm_backend(
 def submit_remote_ibm(
     job: Job,
     qiskit_params: Optional[QiskitParams] = None,
-    *,
-    _binding: _IBMEstimatorBinding | _IBMSamplerBinding | None = None,
 ) -> tuple[str, "RuntimeJobV2"]:
-    # TODO: docs
+    """Resolve the requested IBM backend and submit a Runtime job to it."""
     backend = _resolve_remote_ibm_backend(job, qiskit_params)
-    return _submit_remote_ibm(job, backend, qiskit_params, _binding=_binding)
+    return _submit_remote_ibm(job, backend, qiskit_params)
 
 
 def submit_remote_ibm_batch(
@@ -1505,19 +1504,13 @@ def run_remote_ibm(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-    if isinstance(job.circuit, CircuitBinding) and job.job_type == JobType.SAMPLE:
-        backend = _resolve_remote_ibm_backend(job, qiskit_params)
-        binding = _prepare_ibm_binding(job, backend)
-        _, remote_job = _submit_remote_ibm(
-            job, backend, qiskit_params, _binding=binding
-        )
-    else:
-        binding = (
-            _prepare_ibm_binding(job)
-            if isinstance(job.circuit, CircuitBinding)
-            else None
-        )
-        _, remote_job = submit_remote_ibm(job, qiskit_params, _binding=binding)
+    backend = _resolve_remote_ibm_backend(job, qiskit_params)
+    binding = (
+        _prepare_ibm_binding(job, backend)
+        if isinstance(job.circuit, CircuitBinding)
+        else None
+    )
+    _, remote_job = _submit_remote_ibm(job, backend, qiskit_params, _binding=binding)
     ibm_result = remote_job.result()
     if TYPE_CHECKING:
         assert isinstance(job.device, IBMDevice)
@@ -1545,26 +1538,20 @@ def run_remote_ibm_session(
     """
     from mpqp.execution.connection.ibm_connection import get_or_create_ibm_session
 
-    if TYPE_CHECKING:
-        assert isinstance(job.device, IBMDevice)
-    instance = qiskit_params.instance if qiskit_params is not None else None
-    backend = (
-        _resolve_remote_ibm_backend(job, qiskit_params)
-        if isinstance(job.circuit, CircuitBinding) and job.job_type == JobType.SAMPLE
-        else get_backend(job.device, instance)
-    )
-    session = get_or_create_ibm_session(backend)
-
+    backend = _resolve_remote_ibm_backend(job, qiskit_params)
     binding = (
         _prepare_ibm_binding(job, backend)
         if isinstance(job.circuit, CircuitBinding)
         else None
     )
+    session = get_or_create_ibm_session(backend)
     _, remote_job = submit_remote_ibm_session(
         job, session, backend, qiskit_params, _binding=binding
     )
     ibm_result = remote_job.result()
     job.status = JobStatus.DONE
+    if TYPE_CHECKING:
+        assert isinstance(job.device, IBMDevice)
     if binding is not None:
         return _extract_ibm_binding_results(ibm_result, binding, job.device)
     result = extract_result(ibm_result, job, job.device)

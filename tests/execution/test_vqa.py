@@ -1,7 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Sequence
+from unittest.mock import Mock
 
 import numpy as np
 import numpy.typing as npt
@@ -43,6 +44,92 @@ def circuit(
     angle: Expr = theta, measurement: BasisMeasure | ExpectationMeasure | None = None
 ) -> QCircuit:
     return QCircuit([Ry(angle, 0), measurement or ExpectationMeasure(Observable(pZ))])
+
+
+@pytest.mark.parametrize(
+    "mode", [ExecutionMode.JOB, ExecutionMode.BATCH, ExecutionMode.SESSION]
+)
+def test_remote_vqa_prepares_for_the_selected_ibm_target(
+    monkeypatch: pytest.MonkeyPatch, mode: ExecutionMode
+) -> None:
+    import qiskit_ibm_runtime
+    from qiskit.primitives import PubResult, StatevectorEstimator
+    from qiskit.primitives.containers.estimator_pub import EstimatorPub
+    from qiskit.providers.fake_provider import GenericBackendV2
+    from qiskit.transpiler import preset_passmanagers
+    from qiskit_ibm_runtime.utils.validations import validate_isa_circuits
+
+    from mpqp.execution.connection import ibm_connection
+    from mpqp.execution.providers import ibm
+
+    device = IBMDevice.IBM_LEAST_BUSY
+    other = GenericBackendV2(2, seed=11, noise_info=False)
+    selected = GenericBackendV2(3, seed=12, noise_info=False)
+    fallback_lookup = Mock(return_value=other)
+    selected_lookup = Mock(side_effect=[selected, other])
+    monkeypatch.setattr(ibm_connection, "get_backend", fallback_lookup)
+    monkeypatch.setattr(ibm, "get_backend", selected_lookup)
+    session = object()
+    session_lookup = Mock(return_value=session)
+    monkeypatch.setattr(ibm_connection, "get_or_create_ibm_session", session_lookup)
+
+    pass_manager = preset_passmanagers.generate_preset_pass_manager
+
+    def with_layout(*args: Any, **kwargs: Any):
+        backend = kwargs.get("backend")
+        kwargs["initial_layout"] = [2, 0] if backend is selected else [1, 0]
+        return pass_manager(*args, **kwargs)
+
+    monkeypatch.setattr(preset_passmanagers, "generate_preset_pass_manager", with_layout)
+    submitted_targets: list[object] = []
+    submitted_widths: list[int] = []
+
+    class OfflineEstimator:
+        def __init__(self, mode: object):
+            submitted_targets.append(mode)
+            self.options = SimpleNamespace()
+
+        def run(self, pubs: list[Any]):
+            [pub] = [EstimatorPub.coerce(item) for item in pubs]
+            backend = selected if len(submitted_widths) == 0 else other
+            assert pub.circuit.num_qubits == backend.num_qubits
+            validate_isa_circuits([pub.circuit], backend.target)
+            submitted_widths.append(pub.circuit.num_qubits)
+            raw = StatevectorEstimator().run([pub]).result()
+            remote_job = Mock()
+            remote_job.job_id.return_value = "offline-vqa"
+            remote_job.result.return_value = [
+                PubResult(raw[0].data, {"shots": self.options.default_shots})
+            ]
+            return remote_job
+
+    monkeypatch.setattr(qiskit_ibm_runtime, "EstimatorV2", OfflineEstimator)
+    measure = ExpectationMeasure(Observable(pZ @ pI), shots=128)
+    source = QCircuit([Ry(theta, 0), measure], nb_qubits=2)
+    cached = source.transpiled_for_device(device, backend_sim=other)
+    vqa = VQAModule(source, device)
+    fallback_lookup.assert_not_called()
+    selected_lookup.assert_not_called()
+    params = QiskitParams(instance="explicit-instance")
+    if mode == ExecutionMode.JOB:
+        [result] = vqa.evaluate([np.pi], provider_params=params)
+        assert result.expectation_values == pytest.approx(-1)
+    else:
+        results = vqa.evaluate_batch([[np.pi], [0.0]], mode=mode, provider_params=params)
+        assert [row[0].expectation_values for row in results] == pytest.approx([-1, 1])
+    [result] = vqa.evaluate([0.0], provider_params=params)
+    assert result.expectation_values == pytest.approx(1)
+    assert submitted_widths == [3, 2]
+    if mode == ExecutionMode.SESSION:
+        session_lookup.assert_called_once_with(selected)
+        assert submitted_targets == [session, other]
+    else:
+        session_lookup.assert_not_called()
+        assert submitted_targets == [selected, other]
+    assert selected_lookup.call_count == 2
+    selected_lookup.assert_called_with(device, "explicit-instance")
+    fallback_lookup.assert_not_called()
+    assert source.transpiled_circuit[device] is cached
 
 
 def test_vqa_on_ibm_fake_backend(monkeypatch: pytest.MonkeyPatch) -> None:
