@@ -511,7 +511,9 @@ class VQAModule:
                 raise RuntimeError("Provider returned an unexpected result count.")
             for (point_index, circuit_index), result in zip(positions, batch):
                 if isolate_results:
-                    result._isolate_binding_context(defer_circuit_copy)  # pyright: ignore[reportPrivateUsage]
+                    result._isolate_binding_context(
+                        defer_circuit_copy
+                    )  # pyright: ignore[reportPrivateUsage]
                 ordered[point_index * width + circuit_index] = result
 
         def rows() -> tuple[tuple[Result, ...], ...]:

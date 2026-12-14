@@ -502,7 +502,9 @@ class Result:
 
     def _isolate_binding_context(self, defer_circuit_copy: bool = False) -> None:
         """Detach a result from the other uses of a shared execution circuit."""
-        self.job = self.job._copy_for_result(defer_circuit_copy)  # pyright: ignore[reportPrivateUsage]
+        self.job = self.job._copy_for_result(
+            defer_circuit_copy
+        )  # pyright: ignore[reportPrivateUsage]
         self._copy_input_circuit_on_access = True
 
     @property

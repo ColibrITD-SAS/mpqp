@@ -613,9 +613,7 @@ def test_byte_budget_copies_job_circuit_only_on_access(
     else:
         np.testing.assert_allclose(first.probabilities, [1, 0, 0, 0])
         np.testing.assert_allclose(second.probabilities, [0, 0, 1, 0], atol=1e-12)
-    assert not any(
-        isinstance(call.args[0], QCircuit) for call in copies.call_args_list
-    )
+    assert not any(isinstance(call.args[0], QCircuit) for call in copies.call_args_list)
 
     first_circuit = first.job.circuit
     assert isinstance(first_circuit, QCircuit)
