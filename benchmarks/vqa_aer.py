@@ -359,7 +359,9 @@ def main() -> None:
     if args.cost is not None and args.hdes_psr:
         parser.error("Cost measurements support the sampling and Euler workloads.")
     if args.cost == "population" and args.max_result_bytes is not None:
-        parser.error("Use --cost block to apply a result byte budget to a cost callback.")
+        parser.error(
+            "Use --cost block to apply a result byte budget to a cost callback."
+        )
     measure(args)
 
 
