@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from threading import Barrier
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Iterator, Sequence
@@ -580,6 +581,47 @@ def test_byte_budget_uses_effective_shots_and_rejects_oversized_rows(
     with pytest.raises(ValueError, match="local IBM Aer"):
         remote = VQAModule(circuit(), IBMDevice.IBM_LEAST_BUSY)
         next(remote.iter_evaluate_batches([[0]], 1024))
+
+
+@pytest.mark.parametrize("shots", [0, 16])
+def test_byte_budget_copies_job_circuit_only_on_access(
+    monkeypatch: pytest.MonkeyPatch, shots: int
+) -> None:
+    from mpqp.execution import job
+
+    source = QCircuit([Ry(theta, 0), BasisMeasure([0], shots=shots)], nb_qubits=2)
+    vqa = VQAModule(source, DEVICE)
+    copies = Mock(wraps=deepcopy)
+    monkeypatch.setattr(job, "deepcopy", copies)
+    [((first,), (second,))] = vqa.iter_evaluate_batches([[0.0], [np.pi]], 4096)
+    assert first.job.values == {"theta": 0.0}
+    assert second.job.values == {"theta": np.pi}
+    if shots:
+        assert first.sparse_counts == {0: shots}
+        assert second.sparse_counts == {1: shots}
+    else:
+        np.testing.assert_allclose(first.probabilities, [1, 0, 0, 0])
+        np.testing.assert_allclose(second.probabilities, [0, 0, 1, 0], atol=1e-12)
+    assert not any(
+        isinstance(call.args[0], QCircuit) for call in copies.call_args_list
+    )
+
+    first_circuit = first.job.circuit
+    assert isinstance(first_circuit, QCircuit)
+    first_circuit.instructions[0].targets[0] = 1
+    assert first.job.circuit is first_circuit
+    second_circuit = second.job.circuit
+    assert isinstance(second_circuit, QCircuit)
+    assert second_circuit.instructions[0].targets == [0]
+    batch = BatchResult([first, second])
+    assert first.input_circuit is not None
+    assert batch.get_matching(circuit=first.input_circuit).results == [first, second]
+    assert batch.get_matching(circuit=first_circuit).results == [first]
+    if shots:
+        assert isinstance(first.job.measure, BasisMeasure)
+        assert isinstance(second.job.measure, BasisMeasure)
+        first.job.measure.shots = 1
+        assert second.job.measure.shots == shots
 
 
 def test_cost_batch_applies_custom_post_processing_in_order() -> None:

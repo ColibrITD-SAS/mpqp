@@ -13,6 +13,7 @@ would in principle never need to instantiate one yourself.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import TYPE_CHECKING, Callable, Optional
 
 from aenum import Enum, NoAlias, auto
@@ -138,6 +139,7 @@ class Job:
     _ibm_instance: Optional[str] = None
     _nexus_pauli_groups: Optional[list[list[list[PauliStringMonomial]]]] = None
     _on_remote_accept: Optional[Callable[[Job], None]] = None
+    _shared_circuit: QCircuit | CircuitBinding | None = None
 
     def __init__(
         self,
@@ -153,7 +155,6 @@ class Job:
         self.job_type = job_type
         """See parameter description."""
         self.circuit = circuit
-        """See parameter description."""
         self.device = device
         """See parameter description."""
         self.mode = self.validate_mode(mode, device)
@@ -179,6 +180,36 @@ class Job:
 
         self.values = values
         """Store parameters in case the original circuit was parametrized."""
+
+    @property
+    def circuit(self) -> QCircuit | CircuitBinding:
+        """Circuit recorded for this job."""
+        shared = self._shared_circuit
+        if shared is not None:
+            self.__dict__.setdefault("circuit", deepcopy(shared))
+            self.__dict__.pop("_shared_circuit", None)
+        return self.__dict__["circuit"]
+
+    @circuit.setter
+    def circuit(self, circuit: QCircuit | CircuitBinding) -> None:
+        self.__dict__["circuit"] = circuit
+        self.__dict__.pop("_shared_circuit", None)
+
+    def __getstate__(self) -> dict[str, object]:
+        circuit = self.circuit
+        return {**self.__dict__, "circuit": circuit}
+
+    def _copy_for_result(self, defer_circuit_copy: bool) -> Job:
+        """Detach job metadata; defer the circuit only when its source is private."""
+        memo: dict[int, object] = {id(self.device): self.device}
+        circuit = self.circuit if defer_circuit_copy else None
+        if circuit is not None:
+            memo[id(circuit)] = circuit
+        detached = deepcopy(self, memo)
+        if circuit is not None:
+            detached._shared_circuit = circuit
+            del detached.__dict__["circuit"]
+        return detached
 
     @staticmethod
     def validate_mode(mode: ExecutionMode, device: AvailableDevice) -> ExecutionMode:

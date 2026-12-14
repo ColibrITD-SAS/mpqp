@@ -486,6 +486,7 @@ class VQAModule:
                 provider_params,
                 circuit_limit,
                 on_submission,
+                defer_circuit_copy=max_result_bytes is not None,
             )
             points = list(islice(vectors, point_limit))
 
@@ -497,6 +498,7 @@ class VQAModule:
         provider_params: Optional[ProviderParams],
         circuit_limit: Optional[int],
         on_submission: Optional[_SubmissionCallback] = None,
+        defer_circuit_copy: bool = False,
     ) -> tuple[tuple[Result, ...], ...]:
         bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit)
         width = len(self._prepared)
@@ -509,7 +511,7 @@ class VQAModule:
                 raise RuntimeError("Provider returned an unexpected result count.")
             for (point_index, circuit_index), result in zip(positions, batch):
                 if isolate_results:
-                    result._isolate_binding_context()  # pyright: ignore[reportPrivateUsage]
+                    result._isolate_binding_context(defer_circuit_copy)  # pyright: ignore[reportPrivateUsage]
                 ordered[point_index * width + circuit_index] = result
 
         def rows() -> tuple[tuple[Result, ...], ...]:

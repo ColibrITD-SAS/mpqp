@@ -608,6 +608,24 @@ def test_binding_input_matching_survives_storage(isolated_storage: Path):
     assert len(restored[1].input_circuit.measurements) == 0
 
 
+@pytest.mark.provider("qiskit")
+def test_byte_budgeted_results_can_be_saved_before_reading_circuits(
+    isolated_storage: Path,
+) -> None:
+    from mpqp.execution.vqa.vqa import VQAModule
+
+    sources = [QCircuit([X(0)], label="one"), QCircuit([X(0), X(0)], label="zero")]
+    module = VQAModule(sources, IBMDevice.AER_SIMULATOR)
+    [((first, second),)] = module.iter_evaluate_batches([[]], 4096)
+
+    restored = BatchResult.load_by_local_ids(BatchResult([first, second]).save())
+
+    for source, result in zip(sources, restored, strict=True):
+        assert restored.get_matching(circuit=source).results == [result]
+    np.testing.assert_allclose(restored[0].probabilities, [0, 1], atol=1e-12)
+    np.testing.assert_allclose(restored[1].probabilities, [1, 0], atol=1e-12)
+
+
 @pytest.mark.parametrize(
     "device,provider",
     [

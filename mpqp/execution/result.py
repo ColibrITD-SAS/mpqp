@@ -500,10 +500,9 @@ class Result:
         self._input_circuit = circuit
         self._copy_input_circuit_on_access = False
 
-    def _isolate_binding_context(self) -> None:
+    def _isolate_binding_context(self, defer_circuit_copy: bool = False) -> None:
         """Detach a result from the other uses of a shared execution circuit."""
-        device = self.job.device
-        self.job = deepcopy(self.job, {id(device): device})
+        self.job = self.job._copy_for_result(defer_circuit_copy)  # pyright: ignore[reportPrivateUsage]
         self._copy_input_circuit_on_access = True
 
     @property
