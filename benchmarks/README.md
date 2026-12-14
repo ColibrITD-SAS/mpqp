@@ -133,26 +133,52 @@ and `NUMBA_NUM_THREADS=1` before launching Python. For example:
 ```bash
 python -m benchmarks.vqa_aer --euler --qubits 10 --points 13 --batch 128 --threads 4 --experiments 1 --repeat 7
 python -m benchmarks.vqa_aer --euler --qubits 12 --points 256 --batch 128 --threads 4 --experiments 4 --repeat 7
-python -m benchmarks.vqa_aer --euler --qubits 12 --points 256 --batch 128 --threads 4 --experiments 4 --repeat 7 --release
+python -m benchmarks.vqa_aer --euler --qubits 12 --points 256 --batch 128 --threads 4 --experiments 4 --repeat 7 --max-result-bytes 12582912
 python -m benchmarks.vqa_aer --hdes-psr md --field F_0 --batch 128 --threads 4 --experiments 1 --repeat 7
 python -m benchmarks.vqa_aer --hdes-psr cfd --field F_0 --batch 128 --threads 4 --experiments 4 --repeat 7
 ```
 
 Compare `--experiments 1` and `--experiments 4` at the same thread budget.
-Use caps of 64, 128, 256 and 512 for the 256-candidate run. With `--release`,
-the caller evaluates one cap-sized block at a time and discards its results.
-This represents a caller that can consume results by block. The benchmark
-measures execution and result construction, so the cost of consumption is
-outside the timing.
+Use caps of 64, 128, 256 and 512 for the 256-candidate run.
+With `--max-result-bytes`, the caller consumes and releases one block at a time.
+The benchmark measures the Aer simulation call, including the return from
+native code, and MPQP result extraction separately. Total time also includes
+binding and counting the result payload.
 
 The reported peak RSS covers the process through the timed repetitions. End
-RSS is measured with the returned tuple still alive, or after the final block
-has been dropped with `--release`. State payload counts only the amplitude and
-probability arrays held by the caller, using 24 bytes per basis element. After
-timing, the benchmark checks every output against one-candidate evaluations at
-one Aer thread and prints the actual experiment and state-update allocations.
+RSS is measured with the returned tuple still alive or after the final streaming
+block has been released. Statevector payload counts amplitudes and probabilities
+at 24 bytes per basis element. Sample payload counts packed outcomes, integer
+counts and probabilities. Add `--all-targets --shots 2048` to measure a wider
+sample result. After timing, the statevector benchmark checks every output
+against one-candidate evaluations at one Aer thread and prints the actual
+experiment and state-update allocations.
 
-Reference measurements used MPQP `75f55e37`, H-DES `a933170`, NumPy 2.5.4,
+With Aer 0.17.2 on Windows and one Aer thread, the runs below compare the
+retained API and the byte-budgeted iterator with the same number of executions
+per submission. Each timing range spans the medians of two processes with
+three repetitions each, with the order reversed between pairs.
+
+| Workload | Results | Payload (MiB) | Peak RSS (MiB) | Total (ms) | Aer simulation (ms) | MPQP extraction (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Euler, 14 qubits, 96 rows, 32 executions per submission | Retained | 72 | 380–381 | 686–693 | 150–169 | 39–45 |
+| Euler, 14 qubits, 96 rows, 32 executions per submission | 12 MiB budget | 12 | 319–320 | 699–701 | 169–180 | 36–37 |
+| All targets, 9 qubits, 2048 shots, 192 rows, 8 executions per submission | Retained | 0.42 | 308 | 1701–1904 | 1321–1413 | 92–94 |
+| All targets, 9 qubits, 2048 shots, 192 rows, 8 executions per submission | 72 KiB budget | 0.04 | 294–296 | 1749–2452 | 1348–1903 | 98–125 |
+
+The sampling times vary across processes. The sample budget uses the maximum
+number of distinct outcomes, while the observed payload counts only outcomes
+that appeared. Reproduce the comparison with the commands below, using
+`--batch 128 --max-result-bytes 12582912` for the Euler iterator and
+`--batch 128 --max-result-bytes 73728` for the sampling iterator.
+
+```bash
+python -m benchmarks.vqa_aer --euler --qubits 14 --points 96 --threads 1 --batch 32
+python -m benchmarks.vqa_aer --qubits 9 --points 192 --all-targets --shots 2048 --threads 1 --batch 8
+```
+
+Historical measurements with caller-side splitting by execution count used
+MPQP `75f55e37`, H-DES `a933170`, NumPy 2.5.4,
 Qiskit 2.3.1 and Aer 0.17.2 on Windows with an Intel i7-1365U. At 13 Euler
 candidates, all 26 executions fit under the cap. Two fresh processes per setting
 gave medians of 381–675 executions/s with one experiment and 412–456 with four

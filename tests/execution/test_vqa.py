@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 from unittest.mock import Mock
+from weakref import ref
 
 import numpy as np
 import numpy.typing as npt
@@ -33,7 +34,7 @@ from mpqp.execution.vqa.optimizer import (
     OptimizerOptions,
 )
 from mpqp.execution.vqa.vqa import Optimizer, OptimizerData, VQAModule
-from mpqp.gates import CNOT, Ry, Rz, X
+from mpqp.gates import CNOT, H, Ry, Rz, X
 
 pytestmark = pytest.mark.provider("qiskit")
 theta, phi, scale = symbols("theta phi scale")
@@ -471,6 +472,110 @@ def test_evaluate_and_parameter_batch_use_zip_binding(
     assert [
         result.expectation_values for point in batch for result in point
     ] == pytest.approx([1, 0, 0, 1])
+
+
+def test_byte_budgeted_blocks_preserve_payload_order_and_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit.result import Result as QiskitResult
+
+    get_counts = QiskitResult.get_counts
+    draws = (0, 1, 0, 0, 1)
+
+    def controlled_counts(raw: QiskitResult, experiment: int = 0) -> dict[str, int]:
+        # Aer supplies the deterministic bits. Use common draws for the H qubit
+        # because changing the batch size also changes Aer's experiment seeds.
+        counts = get_counts(raw, experiment)
+        prefix = next(iter(counts))[0]
+        assert set(counts).issubset({f"{prefix}01", f"{prefix}11"})
+        assert sum(counts.values()) == len(draws)
+        return {f"{prefix}{bit}1": draws.count(bit) for bit in (0, 1)}
+
+    monkeypatch.setattr(QiskitResult, "get_counts", controlled_counts)
+    exact = QCircuit([Ry(theta, 1)], nb_qubits=2, label="exact")
+    sampled = QCircuit(
+        [
+            X(0),
+            H(2),
+            Ry(theta, 3),
+            BasisMeasure([3, 0, 2], c_targets=[2, 0, 1], shots=len(draws)),
+        ],
+        label="sampled",
+    )
+    vqa = VQAModule([exact, sampled], DEVICE)
+    vectors = [[multiple * np.pi] for multiple in range(5)]
+    expected = vqa.evaluate_batch(vectors)
+    row_bytes = 4 * 24 + len(draws) * 17
+    visited: list[list[float]] = []
+
+    def points() -> Iterator[list[float]]:
+        for vector in vectors:
+            visited.append(vector)
+            yield vector
+
+    blocks = vqa.iter_evaluate_batches(points(), 2 * row_bytes)
+    assert not visited
+    offset = 0
+    for block_length in (2, 2, 1):
+        block = next(blocks)
+        assert len(block) == block_length
+        assert visited == vectors[: offset + block_length]
+        for row, reference, (angle,) in zip(
+            block,
+            expected[offset : offset + block_length],
+            visited[offset:],
+            strict=True,
+        ):
+            state, samples = row
+            np.testing.assert_allclose(state.amplitudes, reference[0].amplitudes)
+            np.testing.assert_allclose(
+                state.amplitudes,
+                [np.cos(angle / 2), np.sin(angle / 2), 0, 0],
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(state.probabilities, reference[0].probabilities)
+            low_bit = round(angle / np.pi) % 2
+            assert samples.sparse_counts == reference[1].sparse_counts == {
+                4 + low_bit: 3,
+                6 + low_bit: 2,
+            }
+            assert samples.samples == reference[1].samples
+            for result, baseline in zip(row, reference, strict=True):
+                assert result.device == baseline.device
+                assert result.job.job_type == baseline.job.job_type
+                assert result.job.mode == baseline.job.mode
+                assert result.job.status == baseline.job.status
+                assert result.job.id
+                assert result.job.values == baseline.job.values
+                assert result.job.measure == baseline.job.measure
+                assert result.shots == baseline.shots
+                assert result.input_circuit == baseline.input_circuit
+        released = ref(state)
+        del block, row, state, samples, result
+        assert released() is None
+        offset += block_length
+    assert next(blocks, None) is None
+
+
+def test_byte_budget_uses_effective_shots_and_rejects_oversized_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qiskit_aer import AerSimulator
+
+    vqa = VQAModule(QCircuit([Ry(theta, 1), BasisMeasure([1], shots=9)]), DEVICE)
+    assert [len(block) for block in vqa.iter_evaluate_batches([[0], [1]], 34)] == [1, 1]
+    single_shot = vqa.iter_evaluate_batches([[0], [1]], 34, shots=1)
+    assert [len(block) for block in single_shot] == [2]
+    exact = vqa.iter_evaluate_batches([[0], [1]], 96, shots=0)
+    assert [len(block) for block in exact] == [1, 1]
+    monkeypatch.setattr(AerSimulator, "run", Mock(side_effect=AssertionError))
+    with pytest.raises(ValueError, match="96 bytes"):
+        next(vqa.iter_evaluate_batches([[0]], 95, shots=0))
+    with pytest.raises(ValueError, match="statevectors or samples"):
+        next(VQAModule(circuit(), DEVICE).iter_evaluate_batches([[0]], 1024))
+    with pytest.raises(ValueError, match="local IBM Aer"):
+        remote = VQAModule(circuit(), IBMDevice.IBM_LEAST_BUSY)
+        next(remote.iter_evaluate_batches([[0]], 1024))
 
 
 def test_cost_batch_applies_custom_post_processing_in_order() -> None:

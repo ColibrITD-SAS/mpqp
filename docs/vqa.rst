@@ -106,6 +106,25 @@ integer overrides it only for that evaluation or optimization stage.
 For ``BasisMeasure``, switching between zero and positive shots changes the
 measurement instructions. The module prepares and caches the second parametric
 variant on first use; subsequent evaluations reuse it.
+
+For local IBM Aer statevectors and samples,
+:meth:`~mpqp.execution.vqa.vqa.VQAModule.iter_evaluate_batches` accepts an
+iterable of parameter vectors and budgets the numeric result payload in bytes.
+For example, to retain only the probability of outcome zero for each sample row:
+
+.. code-block:: python
+
+    probabilities_of_zero = []
+    for block in sampled_vqa.iter_evaluate_batches(parameter_vectors, 8 * 2**20):
+        for (result,) in block:  # one sampling circuit
+            probabilities_of_zero.append(result.sparse_counts.get(0, 0) / result.shots)
+        del result, block
+
+Read sample counts with ``sparse_counts`` to avoid a dense outcome table.
+``batch_cost_function`` accesses the entire population through ``cost_batch``.
+Use the iterator directly when the calculation can consume subsets of the
+population incrementally.
+
 IBM fake devices evaluate expectation batches with the backend's noise model.
 With zero shots, they use the local estimator's default precision.
 

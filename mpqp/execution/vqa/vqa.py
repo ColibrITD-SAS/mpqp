@@ -6,6 +6,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from itertools import islice
 from numbers import Complex, Real
+from operator import itemgetter
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, cast
 
 import numpy as np
@@ -320,6 +321,80 @@ class VQAModule:
         mode: Optional[ExecutionMode],
         provider_params: Optional[ProviderParams],
     ) -> Iterator[tuple[npt.NDArray[np.float64], tuple[Result, ...]]]:
+        for points, rows in self._evaluate_blocks(
+            parameter_vectors, shots, mode, provider_params
+        ):
+            yield from zip(points, rows)
+            del rows
+
+    def iter_evaluate_batches(
+        self,
+        parameter_batch: Iterable[OptimizerInput],
+        max_result_bytes: int,
+        shots: Optional[int] = None,
+        mode: Optional[ExecutionMode] = ExecutionMode.BATCH,
+        provider_params: Optional[ProviderParams] = None,
+    ) -> Iterator[tuple[tuple[Result, ...], ...]]:
+        """Yield byte-budgeted result blocks for local IBM Aer statevectors or samples.
+
+        Each row is one parameter vector in input order, with results in circuit
+        order. Consume and release the block before requesting the next one.
+        The usual shot and provider defaults from :meth:`evaluate_batch` apply.
+
+        The budget covers the numeric result payload. It reserves 24 bytes per
+        statevector entry for amplitudes and probabilities, or up to one record
+        per possible observed outcome for samples (packed outcome, 8-byte count
+        and 8-byte probability). Circuit metadata, Python objects, dense sample
+        arrays requested by consumers and Aer working memory are outside the budget.
+
+        Raises:
+            ValueError: If the budget is invalid or cannot fit one complete row,
+                the input is empty or invalid, or the device or job is unsupported.
+        """
+        if type(max_result_bytes) is not int or max_result_bytes <= 0:
+            raise ValueError("max_result_bytes must be a positive integer.")
+        blocks = self._evaluate_blocks(
+            (self._parameters(params) for params in parameter_batch),
+            shots,
+            mode,
+            provider_params,
+            max_result_bytes,
+        )
+        return map(itemgetter(1), blocks)
+
+    def _result_row_bytes(self, shots: Optional[int]) -> int:
+        size = 0
+        for prepared in self._prepared:
+            circuit, measurement = prepared.circuit, prepared.measurement
+            if measurement is None:
+                size += 24 * (1 << circuit.nb_qubits)
+                continue
+            if not isinstance(measurement, BasisMeasure):
+                raise ValueError("Result byte budgets require statevectors or samples.")
+            effective_shots = measurement.shots if shots is None else shots
+            if effective_shots == 0:
+                size += 24 * (1 << circuit.nb_qubits)
+            else:
+                measured = measurement.nb_qubits or circuit.nb_qubits
+                classical_bits = max(
+                    measured,
+                    circuit.nb_cbits,
+                    max(measurement.c_targets or [], default=-1) + 1,
+                )
+                outcome_bytes = (classical_bits + 7) // 8
+                size += min(effective_shots, 1 << measured) * (16 + outcome_bytes)
+        return size
+
+    def _evaluate_blocks(
+        self,
+        parameter_vectors: Iterable[npt.NDArray[np.float64]],
+        shots: Optional[int],
+        mode: Optional[ExecutionMode],
+        provider_params: Optional[ProviderParams],
+        max_result_bytes: Optional[int] = None,
+    ) -> Iterator[
+        tuple[list[npt.NDArray[np.float64]], tuple[tuple[Result, ...], ...]]
+    ]:
         if shots is not None and (type(shots) is not int or shots < 0):
             raise ValueError("shots must be a non-negative integer or None.")
         if provider_params is None:
@@ -332,21 +407,28 @@ class VQAModule:
         point_limit = (
             None if remote else max(1, _LOCAL_BATCH_EXECUTIONS // len(self._prepared))
         )
+        if max_result_bytes is not None:
+            if remote or not isinstance(self.backend, IBMDevice):
+                raise ValueError("Result byte budgets require a local IBM Aer device.")
+            row_bytes = self._result_row_bytes(shots)
+            if max_result_bytes < row_bytes:
+                raise ValueError(
+                    f"max_result_bytes must fit one result row ({row_bytes} bytes)."
+                )
+            assert point_limit is not None
+            point_limit = min(point_limit, max_result_bytes // row_bytes)
         points = list(islice(vectors, point_limit))
         if not points:
             raise ValueError("parameter_batch must contain at least one vector.")
 
         while points:
             circuit_limit = None if remote else _LOCAL_BATCH_EXECUTIONS // len(points)
-            yield from zip(
+            yield points, self._evaluate_chunk(
                 points,
-                self._evaluate_chunk(
-                    points,
-                    shots,
-                    mode or ExecutionMode.JOB,
-                    provider_params,
-                    circuit_limit,
-                ),
+                shots,
+                mode or ExecutionMode.JOB,
+                provider_params,
+                circuit_limit,
             )
             points = list(islice(vectors, point_limit))
 

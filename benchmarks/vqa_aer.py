@@ -16,6 +16,9 @@ from qiskit_aer.jobs import AerJob
 from sympy import Symbol
 
 from mpqp import BasisMeasure, IBMDevice, QCircuit
+from mpqp.execution.job import JobType
+from mpqp.execution.providers import ibm
+from mpqp.execution.result import Result
 from mpqp.execution.vqa.vqa import VQAModule
 from mpqp.gates import CNOT, CZ, Rx, Ry
 
@@ -43,7 +46,8 @@ def sampling_workload(args: argparse.Namespace) -> tuple[VQAModule, list[np.ndar
             circuit.add(Ry(theta, target))
         for target in range(args.qubits - 1):
             circuit.add(CNOT(target, target + 1))
-    circuit.add(BasisMeasure([0], shots=128))
+    targets = list(range(args.qubits)) if args.all_targets else [0]
+    circuit.add(BasisMeasure(targets, shots=args.shots))
     vqa = VQAModule(circuit, IBMDevice.AER_SIMULATOR_STATEVECTOR)
     return vqa, list(np.linspace(0, np.pi, args.points).reshape(-1, 1))
 
@@ -97,6 +101,7 @@ def aer_configuration(args: argparse.Namespace) -> Iterator[None]:
             max_parallel_threads=args.threads,
             max_parallel_experiments=args.experiments,
             max_parallel_shots=1,
+            seed_simulator=1741,
             **kwargs,
         )
 
@@ -110,7 +115,6 @@ def validate_statevectors(
     vqa: VQAModule,
     points: Sequence[np.ndarray],
     args: argparse.Namespace,
-    point_limit: int,
     reference_count: int,
 ) -> None:
     serial = argparse.Namespace(**(vars(args) | {"threads": 1, "experiments": 1}))
@@ -132,11 +136,9 @@ def validate_statevectors(
         return result
 
     with aer_configuration(args), patch.object(AerJob, "result", inspect_result):
-        for start in range(0, len(points), point_limit):
-            vectors = points[start : start + point_limit]
-            block = vqa.evaluate_batch(vectors)
-            assert len(block) == len(vectors)
-            for index, row in enumerate(block, start):
+        offset = 0
+        for block in result_blocks(vqa, points, args):
+            for index, row in enumerate(block, offset):
                 expected_row = reference[index % reference_count]
                 for actual, expected in zip(row, expected_row, strict=True):
                     np.testing.assert_allclose(
@@ -148,53 +150,107 @@ def validate_statevectors(
                         atol=1e-12,
                         rtol=1e-12,
                     )
-            del block
+            offset += len(block)
+            del row, actual, block
+        assert offset == len(points)
     print(f"Aer (executions, parallel experiments, state threads): {sorted(settings)}")
 
 
-def measure_statevectors(args: argparse.Namespace) -> None:
+def result_blocks(
+    vqa: VQAModule, points: Sequence[np.ndarray], args: argparse.Namespace
+) -> Iterator[tuple[tuple[Result, ...], ...]]:
+    if args.max_result_bytes is None:
+        yield vqa.evaluate_batch(points)
+    else:
+        yield from vqa.iter_evaluate_batches(points, args.max_result_bytes)
+
+
+def payload_bytes(result: Result) -> int:
+    if result.job.job_type == JobType.STATE_VECTOR:
+        return result.amplitudes.nbytes + result.state_vector.probabilities.nbytes
+    return sum(16 + (len(sample.bin_str) + 7) // 8 for sample in result.samples)
+
+
+def measure(args: argparse.Namespace) -> None:
     import psutil
 
-    vqa, points = euler_workload(args) if args.euler else psr_workload(args)
-    circuit_count = 2 if args.euler else 1
-    reference_count = min(len(points), EULER_POPULATION) if args.euler else len(points)
+    if args.euler:
+        vqa, points = euler_workload(args)
+    elif args.hdes_psr:
+        vqa, points = psr_workload(args)
+    else:
+        vqa, points = sampling_workload(args)
+
     process = psutil.Process()
-    point_limit = args.batch // circuit_count
     elapsed = []
+    simulation_times = []
+    extraction_times = []
     live_rss = []
+    peak_payload = 0
+    simulate = AerSimulator._execute_circuits
+    extract = ibm.extract_result
+    simulation = extraction = 0.0
+
+    def timed_simulation(self: AerSimulator, *pos: Any, **kw: Any) -> Any:
+        nonlocal simulation
+        start = perf_counter()
+        output = simulate(self, *pos, **kw)
+        simulation += perf_counter() - start
+        return output
+
+    def timed_extraction(*pos: Any, **kw: Any) -> Any:
+        nonlocal extraction
+        start = perf_counter()
+        result = extract(*pos, **kw)
+        extraction += perf_counter() - start
+        return result
+
     with aer_configuration(args):
-        warmup = vqa.evaluate(points[0])
-        state_bytes = sum(r.amplitudes.nbytes + r.probabilities.nbytes for r in warmup)
-        del warmup
+        circuit_count = len(vqa.evaluate(points[0]))
         baseline_rss = process.memory_info().rss / 2**20
-        for _ in range(args.repeat):
-            start = perf_counter()
-            if args.release:
-                for offset in range(0, len(points), point_limit):
-                    block = vqa.evaluate_batch(points[offset : offset + point_limit])
+        with (
+            patch.object(AerSimulator, "_execute_circuits", timed_simulation),
+            patch.object(ibm, "extract_result", timed_extraction),
+        ):
+            for _ in range(args.repeat):
+                simulation = extraction = 0.0
+                rows = 0
+                start = perf_counter()
+                for block in result_blocks(vqa, points, args):
+                    payload = sum(payload_bytes(result) for row in block for result in row)
+                    peak_payload = max(peak_payload, payload)
+                    if args.max_result_bytes is None:
+                        live_rss.append(process.memory_info().rss / 2**20)
+                    else:
+                        assert payload <= args.max_result_bytes
+                    if rows == 0 and not (args.euler or args.hdes_psr):
+                        assert block[0][0].sparse_counts == {0: args.shots}
+                    rows += len(block)
                     del block
+                assert rows == len(points)
                 elapsed.append(perf_counter() - start)
-                live_rss.append(process.memory_info().rss / 2**20)
-            else:
-                results = vqa.evaluate_batch(points)
-                elapsed.append(perf_counter() - start)
-                live_rss.append(process.memory_info().rss / 2**20)
-                del results
+                simulation_times.append(simulation)
+                extraction_times.append(extraction)
+                if args.max_result_bytes is not None:
+                    live_rss.append(process.memory_info().rss / 2**20)
         peak = peak_memory_mib()
-    validate_statevectors(
-        vqa, points, args, point_limit if args.release else len(points), reference_count
-    )
+    if args.euler or args.hdes_psr:
+        reference_count = min(len(points), EULER_POPULATION) if args.euler else len(points)
+        validate_statevectors(vqa, points, args, reference_count)
 
     executions = circuit_count * len(points)
     rate = [executions / duration for duration in elapsed]
-    live_points = min(len(points), point_limit) if args.release else len(points)
-    payload = live_points * state_bytes / 2**20
     print(
         f"{executions} executions, {median(rate):.1f} executions/s "
         f"({min(rate):.1f}–{max(rate):.1f}), "
         f"{peak:.1f} MiB peak, RSS {baseline_rss:.1f} MiB before and "
         f"{median(live_rss):.1f} MiB after evaluation, "
-        f"{payload:.2f} MiB maximum live state payload"
+        f"{peak_payload / 2**20:.2f} MiB maximum live result payload"
+    )
+    print(
+        f"Median total {median(elapsed) * 1000:.1f} ms, "
+        f"Aer simulation {median(simulation_times) * 1000:.1f} ms, "
+        f"MPQP extraction {median(extraction_times) * 1000:.1f} ms"
     )
 
 
@@ -211,6 +267,10 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--experiments", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument(
+        "--shots", type=int, default=128, help="Shots in the sampling workload"
+    )
+    parser.add_argument("--all-targets", action="store_true", help="Sample all qubits")
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument(
         "--euler", action="store_true", help="Use the H-DES Euler statevectors"
@@ -220,9 +280,9 @@ def main() -> None:
     )
     parser.add_argument("--field", choices=("F_0", "F_1"), default="F_0")
     parser.add_argument(
-        "--release",
-        action="store_true",
-        help="Release each statevector block immediately",
+        "--max-result-bytes",
+        type=int,
+        help="Budget for results released after each block",
     )
     args = parser.parse_args()
     if (
@@ -234,34 +294,15 @@ def main() -> None:
             args.repeat,
             args.experiments,
             args.threads,
+            args.shots,
+            args.max_result_bytes if args.max_result_bytes is not None else 1,
         )
         < 1
     ):
         parser.error("Numeric arguments must be positive.")
     if args.experiments > args.threads:
         parser.error("Parallel experiments must fit within the thread budget.")
-    if args.release and not (args.euler or args.hdes_psr):
-        parser.error("--release requires --euler or --hdes-psr.")
-    if args.euler and args.batch < 2:
-        parser.error("The Euler workload requires room for two circuits.")
-    if args.euler or args.hdes_psr:
-        measure_statevectors(args)
-        return
-
-    vqa, points = sampling_workload(args)
-    elapsed = []
-    with aer_configuration(args):
-        vqa.evaluate(points[0])
-        for _ in range(args.repeat):
-            start = perf_counter()
-            results = vqa.evaluate_batch(points)
-            elapsed.append(perf_counter() - start)
-            assert len(results) == args.points
-            assert results[0][0].counts == [128, 0]
-            del results
-    print(
-        f"{args.points / median(elapsed):.1f} executions/s, {peak_memory_mib():.1f} MiB peak"
-    )
+    measure(args)
 
 
 if __name__ == "__main__":
