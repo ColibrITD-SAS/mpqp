@@ -14,8 +14,7 @@ import pytest
 def test_local_myqlm_shutdown(backend: str, scipy_first: bool):
     # Native teardown failures happen after pytest assertions have finished.
     # Keep execution in a child and inspect its actual process exit status.
-    script = dedent(
-        """
+    script = dedent("""
         import ctypes
         import importlib
         import sys
@@ -55,8 +54,7 @@ def test_local_myqlm_shutdown(backend: str, scipy_first: bool):
                 for name in sys.modules
             ), "PyLinalg loaded the native CLinalg backend"
         print("Simulation assertions passed", flush=True)
-        """
-    )
+        """)
     process = subprocess.run(
         [sys.executable, "-X", "faulthandler", "-c", script, backend, str(scipy_first)],
         cwd=Path(__file__).resolve().parents[3],
