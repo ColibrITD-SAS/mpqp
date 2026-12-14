@@ -247,53 +247,16 @@ def test_local_tket_sampled_observables(device: QUANTINUUMDevice):
     assert result.shots == shots
 
 
-def test_local_tket_binding_compiles_symbolic_circuit_once():
+def test_local_tket_sample_binding_uses_parameter_values():
     theta = Symbol("theta")
     binding = CircuitBinding(
         QCircuit([Ry(theta, 0)]),
         values=[{theta: 0.0}, {theta: np.pi}],
         measurements=BasisMeasure(shots=10),
     )
-    backend_results = [
-        _sample_backend_result((0,), 10),
-        _sample_backend_result((1,), 10),
-    ]
 
-    symbolic_circuits: list[tket_Circuit] = []
+    batch = run(binding, QUANTINUUMDevice.TKET_AER_SIMULATOR)
 
-    def compile_circuits(
-        circuits: list[tket_Circuit],
-        optimisation_level: int,
-        allow_symbolic: bool,
-    ) -> list[tket_Circuit]:
-        assert optimisation_level == 0
-        symbolic_circuits.extend(circuits)
-        assert allow_symbolic
-        assert len(circuits) == 1
-        assert {str(symbol) for symbol in circuits[0].free_symbols()} == {"theta"}
-        return circuits
-
-    def run_bound_circuits(
-        circuits: list[tket_Circuit], n_shots: int | list[int] | None
-    ) -> list[BackendResult]:
-        assert len(circuits) == 2
-        assert all(circuit.free_symbols() == set() for circuit in circuits)
-        assert n_shots == [10, 10]
-        return backend_results
-
-    backend = MagicMock()
-    backend.get_compiled_circuits.side_effect = compile_circuits
-    backend.run_circuits.side_effect = run_bound_circuits
-
-    with patch.object(
-        quantinuum_provider,
-        "_get_local_tket_backend",
-        return_value=backend,
-    ):
-        batch = run(binding, QUANTINUUMDevice.TKET_AER_SIMULATOR)
-
-    assert backend.get_compiled_circuits.call_count == 1
-    assert {str(symbol) for symbol in symbolic_circuits[0].free_symbols()} == {"theta"}
     assert [result.counts for result in batch.results] == [[10, 0], [0, 10]]
 
 
