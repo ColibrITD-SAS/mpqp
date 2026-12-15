@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from mpqp import CNOT, SWAP, H, Language, QCircuit, Z
@@ -222,3 +223,31 @@ def test_phasedamping_qiskit_export(
     assert qiskit_error == expected_error
     assert isinstance(qiskit_noise_model, Qiskit_NoiseModel)
     assert sorted(noisy_instructions) == sorted(expected_noisy_gates)
+
+
+@pytest.mark.parametrize(
+    "gamma, prob",
+    [(0.3, 1.0), (0.3, 0.4), (0.0, 0.5), (1.0, 0.0), (0.7, 0.2)],
+)
+def test_amplitudedamping_kraus_operators(gamma: float, prob: float):
+    noise = AmplitudeDamping(gamma=gamma, prob=prob)
+    operators = noise.to_kraus_operators()
+
+    sqrt_gamma = np.sqrt(gamma)
+    sqrt_1_minus_gamma = np.sqrt(1 - gamma)
+    sqrt_prob = np.sqrt(prob)
+    sqrt_1_minus_prob = np.sqrt(1 - prob)
+    expected = [
+        sqrt_prob * np.array([[1, 0], [0, sqrt_1_minus_gamma]]),
+        sqrt_prob * np.array([[0, sqrt_gamma], [0, 0]]),
+        sqrt_1_minus_prob * np.array([[sqrt_1_minus_gamma, 0], [0, 1]]),
+        sqrt_1_minus_prob * np.array([[0, 0], [sqrt_gamma, 0]]),
+    ]
+
+    assert len(operators) == 4
+    for operator, expected_operator in zip(operators, expected):
+        assert operator.shape == (2, 2)
+        assert np.allclose(operator, expected_operator)
+
+    completeness = sum(op.conj().T @ op for op in operators)
+    assert np.allclose(completeness, np.eye(2))
