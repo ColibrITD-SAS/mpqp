@@ -1,7 +1,7 @@
 """Disposable MPQP configuration and storage for tests."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from shutil import copyfile
@@ -14,7 +14,7 @@ STORAGE_SEED = pytest.StashKey[Path]()
 
 
 @contextmanager
-def isolated_mpqp_files(database: Path | None = None) -> Iterator[Path]:
+def isolated_mpqp_files(database: Path | None = None) -> Generator[Path, None, None]:
     """Use a fresh home and optionally copy a seeded database into it."""
     import mpqp.environment as mpqp_environment
     from mpqp.environment import env_manager

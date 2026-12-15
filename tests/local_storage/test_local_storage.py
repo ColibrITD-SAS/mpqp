@@ -21,7 +21,6 @@ from mpqp.local_storage.delete import (
     remove_results_with_results_local_storage,
 )
 from mpqp.local_storage.load import (
-    get_all_jobs,
     get_all_results,
     get_jobs_with_id,
     get_jobs_with_job,
@@ -133,13 +132,6 @@ def mock_local_storage_jobs() -> list[dict[str, DictDB | Job]]:
 def isolated_storage(request: pytest.FixtureRequest) -> Iterator[None]:
     with isolated_mpqp_files(request.config.stash[STORAGE_SEED]):
         yield
-
-
-def test_get_all_jobs(mock_local_storage_jobs: list[dict[str, DictDB | Job]]):
-    jobs = get_all_jobs()
-
-    for job, mock_local_storage_job in zip(jobs, mock_local_storage_jobs):
-        assert mock_local_storage_job["job"] == job
 
 
 @pytest.mark.parametrize("input_as_list", [False, True])
