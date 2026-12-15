@@ -101,13 +101,14 @@ def get_local_qpu(device: ATOSDevice) -> "QPUHandler":
     Raises:
         ValueError: If the required backend is a remote simulator.
     """
-    from qat.clinalg.qpu import CLinalg
-    from qat.pylinalg import PyLinalg
-
     if device.is_remote():
         raise ValueError(f"Excepted a local device, not the remote QLM device {device}")
     if device == ATOSDevice.MYQLM_PYLINALG:
+        from qat.pylinalg import PyLinalg
+
         return PyLinalg()
+    from qat.clinalg.qpu import CLinalg
+
     return CLinalg()
 
 
