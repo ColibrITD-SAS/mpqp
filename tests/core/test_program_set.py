@@ -421,7 +421,7 @@ def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
         assert isinstance(result.error, float)
         variance = result.error
     assert variance == pytest.approx(
-        math.sqrt((1 - (result.expectation_values / 2) ** 2)) / shots
+        math.sqrt((1 - (result.expectation_values / 2) ** 2) / shots)
     )
 
 

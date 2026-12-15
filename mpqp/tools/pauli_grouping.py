@@ -158,7 +158,7 @@ def build_pauli_monomial_expectation_value(
             local_exp_value = round(local_exp_value, 10)
         exp_values.update({name: local_exp_value})
         local_variance = (
-            math.sqrt(1.0 - local_exp_value**2) / nb_shots if nb_shots != 0 else 0.0
+            math.sqrt((1.0 - local_exp_value**2) / nb_shots) if nb_shots != 0 else 0.0
         )
         error.update({name: local_variance})
     return (exp_values, error)

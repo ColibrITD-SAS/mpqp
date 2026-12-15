@@ -366,7 +366,7 @@ def run_circuit_binding(
                         if abs(normalized_value) > 1:
                             normalized_value = round(normalized_value, 10)
                         monom_variance = (
-                            math.sqrt(1.0 - normalized_value**2) / nb_shots
+                            math.sqrt((1.0 - normalized_value**2) / nb_shots)
                             if nb_shots != 0
                             else 0.0
                         )
