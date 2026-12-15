@@ -363,10 +363,8 @@ def run_circuit_binding(
                         import math
 
                         normalized_value = exp_value / observable.coefficient
-                        if abs(normalized_value) > 1:
-                            normalized_value = round(normalized_value, 10)
                         monom_variance = (
-                            math.sqrt((1.0 - normalized_value**2) / nb_shots)
+                            math.sqrt(max(0.0, (1.0 - normalized_value**2)) / nb_shots)
                             if nb_shots != 0
                             else 0.0
                         )
