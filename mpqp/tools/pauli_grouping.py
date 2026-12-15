@@ -150,12 +150,15 @@ def build_pauli_monomial_expectation_value(
 
     exp_values: dict[str, float] = {}
     error: dict[str, float] = {}
+    import math
 
     for name, e in monomial_eigenvalues.items():
-        local_exp_value = np.dot(counts, e)
+        local_exp_value = np.dot(np.array(counts), e)
+        if abs(local_exp_value) > 1:
+            local_exp_value = round(local_exp_value, 10)
         exp_values.update({name: local_exp_value})
         local_variance = (
-            max(0.0, 1.0 - local_exp_value**2) / nb_shots if nb_shots != 0 else 0.0
+            math.sqrt(1.0 - local_exp_value**2) / nb_shots if nb_shots != 0 else 0.0
         )
         error.update({name: local_variance})
     return (exp_values, error)

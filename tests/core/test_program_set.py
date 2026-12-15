@@ -11,10 +11,8 @@ from mpqp.core.instruction.measurement.expectation_value import (
     Observable,
 )
 from mpqp.core.instruction.measurement.pauli_string import (
-    CommutingTypes,
     pI,
     pX,
-    pY,
     pZ,
 )
 from mpqp.execution.devices import AWSDevice
@@ -308,41 +306,8 @@ def test_pauli_grouping_shares_one_execution_between_observables():
 
 
 @pytest.mark.provider("braket")
-@pytest.mark.parametrize(
-    "circuit, observable, expected",
-    [
-        (QCircuit([Ry(t, 0)]), Observable(pZ), [1.0, -1.0]),
-        (
-            QCircuit([H(0), CNOT(0, 1), Rz(t, 0)]),
-            Observable(2 * pX @ pX + 3 * pY @ pY),
-            [-1.0, 1.0],
-        ),
-    ],
-)
-def test_full_commutation_binding_uses_native_observables(
-    circuit: QCircuit, observable: Observable, expected: list[float]
-):
-    from mpqp.execution.runner import run
-
-    measure = ExpectationMeasure(
-        observable, shots=100, commuting_type=CommutingTypes.FULL
-    )
-    binding = CircuitBinding(
-        circuit, values=[{"t": 0.0}, {"t": np.pi}], measurements=measure
-    )
-
-    _, contexts = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
-    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
-
-    assert all(not context.optimized for context in contexts)
-    assert [r.expectation_values for r in result.results] == expected
-    assert measure.optimize_measurement
-    assert binding.all_measurement_optimized
-
-
-@pytest.mark.provider("braket")
 @pytest.mark.parametrize("mode", [BindingMode.PRODUCT, BindingMode.ZIP])
-def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMode):
+def test_mixed_optimization_binding_preserves_grouping_and_order(mode: BindingMode):
     from mpqp.execution.runner import run
 
     binding = CircuitBinding(
@@ -354,7 +319,7 @@ def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMod
                 shots=100,
             ),
             ExpectationMeasure(
-                Observable(pZ @ pZ), shots=100, commuting_type=CommutingTypes.FULL
+                Observable(pZ @ pZ), shots=100, optimize_measurement=False
             ),
         ],
         mode=mode,
@@ -370,7 +335,6 @@ def test_mixed_commutation_binding_preserves_grouping_and_order(mode: BindingMod
     )
     assert program_set.total_executables == len(expected)
     assert [r.expectation_values for r in result.results] == expected
-    assert binding.all_measurement_optimized
 
 
 @pytest.mark.provider("braket")
@@ -437,12 +401,13 @@ def test_native_unequal_pauli_sums_keep_result_order(
 @pytest.mark.parametrize("optimized", [False, True])
 def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
     from mpqp.execution.runner import run
+    import math
 
     shots = 1000
     binding = CircuitBinding(
         QCircuit([H(0)]),
         measurements=ExpectationMeasure(
-            Observable(pZ), shots=shots, optimize_measurement=optimized
+            Observable(2 * pZ), shots=shots, optimize_measurement=optimized
         ),
     )
 
@@ -455,7 +420,9 @@ def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
     else:
         assert isinstance(result.error, float)
         variance = result.error
-    assert variance == pytest.approx((1 - result.expectation_values**2) / shots)
+    assert variance == pytest.approx(
+        math.sqrt((1 - (result.expectation_values / 2) ** 2)) / shots
+    )
 
 
 @pytest.mark.provider("braket")

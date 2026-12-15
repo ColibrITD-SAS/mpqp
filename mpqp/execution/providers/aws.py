@@ -360,9 +360,13 @@ def run_circuit_binding(
                             raise ValueError(
                                 "Braket returned no observable expectation."
                             )
+                        import math
+
+                        normalized_value = exp_value / observable.coefficient
+                        if abs(normalized_value) > 1:
+                            normalized_value = round(normalized_value, 10)
                         monom_variance = (
-                            max(0.0, observable.coefficient**2 - exp_value**2)
-                            / nb_shots
+                            math.sqrt(1.0 - normalized_value**2) / nb_shots
                             if nb_shots != 0
                             else 0.0
                         )
@@ -527,18 +531,17 @@ def run_braket_observable(
                 sorted_values: list[float] = reconstruct_full_counts(
                     result.measurement_probabilities, length
                 )
+            from mpqp.tools.pauli_grouping import build_pauli_monomial_expectation_value
 
-            for name, eigenvalue in eigenvalues.items():
-                expectation_value: float = np.dot(
-                    eigenvalue,
-                    np.array(sorted_values, dtype=np.float64),
-                )
-                expectation_values[name] = expectation_value
-                errors.update({name: 0})
+            exp_values, error = build_pauli_monomial_expectation_value(
+                sorted_values, eigenvalues, job.measure.shots
+            )
+            expectation_values.update(exp_values)
+            errors.update(error)
         from mpqp.tools.pauli_grouping import build_pauli_grouping_result
 
         return build_pauli_grouping_result(
-            job, expectation_values, errors if job.measure.shots == 0 else None
+            job, expectation_values, errors if job.measure.shots != 0 else None
         )
 
     else:

@@ -193,9 +193,11 @@ def run_cirq_observable(
                 observables=cirq_obs,
                 num_samples=job.measure.shots,
             )
+            import math
+
             for i, res in enumerate(local_result[0]):
                 expectation_values.update({f"{monomials[i].name}": res})
-                variance = max(0.0, 1.0 - res**2) / nb_shot if nb_shot != 0 else 0.0
+                variance = math.sqrt(1.0 - res**2) / nb_shot if nb_shot != 0 else 0.0
                 variances.update({f"{monomials[i].name}": variance})
 
         elif nb_shot == 0:

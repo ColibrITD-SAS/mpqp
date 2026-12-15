@@ -52,10 +52,11 @@ def test_grouped_sampling_preserves_unknown_variance(observables: list[Observabl
         AWSDevice.BRAKET_LOCAL_SIMULATOR,
     )
 
-    if len(observables) == 1:
-        assert result.error is None
-    else:
-        assert result.error == {"observable_0": None, "observable_1": None}
+    assert result.error is not None
+    if len(observables) != 1:
+        assert not isinstance(result.error, float | int)
+        for key in result.error.keys():
+            assert result.error[key] is not None
 
 
 @pytest.mark.provider("braket")
