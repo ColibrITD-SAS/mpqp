@@ -24,14 +24,13 @@ class BasisMeasure(Measure):
 
     The number of shots indicates the number of time the measure is repeated.
     When shots is equal to 0 (by default), the simulator is used to produce
-    exact value of the amplitudes/probabilities. If you don't specify a target,
-    the operation will apply to all qubits.
+    exact value of the amplitudes/probabilities.
 
     Args:
         targets: List of indices referring to the qubits on which the measure
-            will be applied. Defaults to the entire circuit for
-            :class:`~mpqp.core.instruction.measurement.basis.VariableSizeBasis`
-            and the first qubits matching the size of the basis for other basis.
+            will be applied, in basis-qubit order. When omitted, a dynamically
+            sized basis spans the circuit, and a fixed-size basis uses the first
+            qubits matching its width.
         c_targets: List of indices referring to the classical bits on which the
             measure will be applied.
         shots: Number of shots to be performed basis: basis in which the qubits
@@ -81,19 +80,19 @@ class BasisMeasure(Measure):
             isinstance(basis, VariableSizeBasis)
             and basis._dynamic  # pyright: ignore[reportPrivateUsage]
         ):
-            if targets is not None:
-                basis.set_size(max(targets) + 1)
+            if self.targets:
+                basis.set_size(len(self.targets))
         else:
             self._dynamic = False
-            if (
-                len(self.targets) != 0
-                and max(self.targets) - min(self.targets) + 1 != basis.nb_qubits
-            ):
+            if targets is None:
+                self.targets = list(range(basis.nb_qubits))
+            elif len(targets) != basis.nb_qubits:
                 raise ValueError(
                     f"Size mismatch between target and basis: target size is "
-                    f"{max(self.targets)-min(self.targets) + 1} but basis size is {basis.nb_qubits}"
+                    f"{len(targets)} but basis size is {basis.nb_qubits}"
                 )
-            self.targets = list(range(basis.nb_qubits))
+            else:
+                self.targets = list(targets)
 
         self._user_set_c_targets = c_targets is not None
         self.c_targets = c_targets
@@ -135,7 +134,10 @@ class BasisMeasure(Measure):
     def pre_measure(self) -> list[Gate]:
         if isinstance(self.basis, ComputationalBasis):
             return []
-        return [self.basis.to_instruction()]
+        gate = self.basis.to_instruction()
+        if self.targets:
+            gate.targets = list(self.targets)
+        return [gate]
 
     def __repr__(self) -> str:
         components = []
