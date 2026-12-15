@@ -1,6 +1,7 @@
 from copy import deepcopy
 from importlib import import_module
 from itertools import permutations, product
+from pickle import dumps, loads
 from unittest.mock import patch
 
 import numpy as np
@@ -22,12 +23,51 @@ from mpqp import (
     pZ,
     run,
 )
+from mpqp.core._types import BindingParameters
 from mpqp.core.binding import BindingMode, CircuitBinding
 from mpqp.core.instruction.measurement.measure import Measure
 from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import Job, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import BatchResult, Result, StateVector
+
+
+@pytest.mark.provider("qiskit")
+def test_pickle_round_trip_preserves_numeric_binding():
+    measurement = BasisMeasure([0], shots=0)
+    binding = CircuitBinding(QCircuit([Ry(np.pi / 3, 0)]), measurements=measurement)
+
+    restored = loads(dumps(binding))
+
+    assert isinstance(restored, CircuitBinding)
+    assert restored.job_type is JobType.STATE_VECTOR
+    [(circuit, parameters, measure)] = restored.unroll()
+    assert not circuit.variables()
+    assert parameters is None
+    assert measure == measurement
+    result = run(restored, IBMDevice.AER_SIMULATOR_STATEVECTOR)
+    assert result[0].probabilities == pytest.approx([0.75, 0.25])
+
+
+@pytest.mark.provider("qiskit")
+def test_pickle_round_trip_preserves_symbolic_binding():
+    theta = Symbol("theta")
+    values: list[BindingParameters] = [{theta: np.pi / 3}, {theta: np.pi}]
+    measurement = ExpectationMeasure(Observable(pZ), targets=[0], shots=0)
+    binding = CircuitBinding(
+        QCircuit([Ry(theta, 0)]), values=values, measurements=measurement
+    )
+
+    restored = loads(dumps(binding))
+
+    assert isinstance(restored, CircuitBinding)
+    assert restored.job_type is JobType.OBSERVABLE
+    executions = restored.unroll()
+    assert [circuit.variables() for circuit, _, _ in executions] == [{theta}, {theta}]
+    assert [parameters for _, parameters, _ in executions] == values
+    assert [measure for _, _, measure in executions] == [measurement, measurement]
+    result = run(restored, IBMDevice.AER_SIMULATOR_STATEVECTOR)
+    assert [item.expectation_values for item in result] == pytest.approx([0.5, -1])
 
 
 @pytest.mark.parametrize(

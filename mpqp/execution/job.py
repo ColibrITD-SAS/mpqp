@@ -16,7 +16,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING, Callable, Optional
 
-from aenum import Enum, NoAlias, auto
+from aenum import Enum, auto
 
 from mpqp.tools.generics import MessageEnum
 
@@ -70,7 +70,6 @@ class JobType(Enum):
     this is tackled by the backends themselves).
     """
 
-    _settings_ = NoAlias
     STATE_VECTOR = {BasisMeasure, type(None)}
     """Retrieves the vector representing the quantum state, this type is *ideal*."""
     SAMPLE = {BasisMeasure}
