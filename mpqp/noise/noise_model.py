@@ -720,9 +720,15 @@ class AmplitudeDamping(NoiseModel):
         """See parameter description."""
 
     def to_kraus_operators(self) -> list[npt.NDArray[np.complex128]]:
+        sqrt_gamma = np.sqrt(self.gamma)
+        sqrt_1_minus_gamma = np.sqrt(1 - self.gamma)
+        sqrt_prob = np.sqrt(self.prob)
+        sqrt_1_minus_prob = np.sqrt(1 - self.prob)
         return [
-            np.diag(1, np.sqrt(1 - self.prob)),
-            np.array([[0, np.sqrt(self.prob)], [0, 0]]),
+            sqrt_prob * np.array([[1, 0], [0, sqrt_1_minus_gamma]]),
+            sqrt_prob * np.array([[0, sqrt_gamma], [0, 0]]),
+            sqrt_1_minus_prob * np.array([[sqrt_1_minus_gamma, 0], [0, 1]]),
+            sqrt_1_minus_prob * np.array([[0, 0], [sqrt_gamma, 0]]),
         ]
 
     def __repr__(self):
