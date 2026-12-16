@@ -399,7 +399,10 @@ def test_native_unequal_pauli_sums_keep_result_order(
 
 @pytest.mark.provider("braket")
 @pytest.mark.parametrize("optimized", [False, True])
-def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
+@pytest.mark.parametrize("coefficient", [2, -3])
+def test_observable_standard_error_scales_with_shots_and_coefficient(
+    optimized: bool, coefficient: int
+):
     from mpqp.execution.runner import run
     import math
 
@@ -407,7 +410,7 @@ def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
     binding = CircuitBinding(
         QCircuit([H(0)]),
         measurements=ExpectationMeasure(
-            Observable(2 * pZ), shots=shots, optimize_measurement=optimized
+            Observable(coefficient * pZ), shots=shots, optimize_measurement=optimized
         ),
     )
 
@@ -416,13 +419,36 @@ def test_observable_estimator_variance_is_normalized_by_shots(optimized: bool):
     assert isinstance(result.expectation_values, float)
     if optimized:
         assert isinstance(result.error, dict)
-        variance = result.error["pZ"]
+        standard_error = result.error["pZ"]
+        scale = 1
     else:
         assert isinstance(result.error, float)
-        variance = result.error
-    assert variance == pytest.approx(
-        math.sqrt((1 - (result.expectation_values / 2) ** 2) / shots)
+        standard_error = result.error
+        scale = abs(coefficient)
+    assert standard_error == pytest.approx(
+        scale * math.sqrt((1 - (result.expectation_values / coefficient) ** 2) / shots)
     )
+
+
+@pytest.mark.provider("braket")
+def test_native_pauli_sum_combines_independent_standard_errors():
+    from mpqp.execution.runner import run
+
+    shots = 1000
+    binding = CircuitBinding(
+        QCircuit([H(0), H(1)]),
+        measurements=ExpectationMeasure(
+            Observable(2 * pZ @ pI + 3 * pI @ pZ),
+            shots=shots,
+            optimize_measurement=False,
+        ),
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR).results[0]
+
+    # Each independent term has zero true mean and variance equal to its
+    # squared coefficient. Sampling makes the estimated variance slightly lower.
+    assert result.error == pytest.approx(np.sqrt(13 / shots), abs=1e-3)
 
 
 @pytest.mark.provider("braket")

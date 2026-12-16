@@ -262,6 +262,13 @@ def run_circuit_binding(
     Returns:
         The individual execution results in binding order.
 
+    Note:
+        Native observable results report the standard error of the estimated
+        mean, including each Pauli term's coefficient. Terms are sampled in
+        separate executions, so their estimator variances are added before
+        taking the square root. Grouped results retain the per-term standard
+        errors of unit-coefficient monomials instead.
+
     Raises:
         ValueError: If the job does not target an AWS device.
     """
@@ -360,11 +367,9 @@ def run_circuit_binding(
                             raise ValueError(
                                 "Braket returned no observable expectation."
                             )
-                        import math
-
-                        normalized_value = exp_value / observable.coefficient
                         monom_variance = (
-                            math.sqrt(max(0.0, (1.0 - normalized_value**2)) / nb_shots)
+                            max(0.0, observable.coefficient**2 - exp_value**2)
+                            / nb_shots
                             if nb_shots != 0
                             else 0.0
                         )
@@ -374,7 +379,7 @@ def run_circuit_binding(
                     if obs_name is None:
                         obs_name = f"observable_{obs_index}"
                     exp_values.update({obs_name: local_result})
-                    variances.update({obs_name: local_variance})
+                    variances.update({obs_name: math.sqrt(local_variance)})
                 if len(exp_values) == 1:
                     name = list(exp_values.keys())[0]
                     exp_values = exp_values[name]
