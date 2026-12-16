@@ -22,7 +22,6 @@ from mpqp import (
     Instruction,
     Language,
     Measure,
-    MIMIQDevice,
     Observable,
     PhaseDamping,
     QCircuit,
@@ -34,6 +33,7 @@ from mpqp import (
     pY,
     pZ,
     run,
+    submit,
 )
 from mpqp.core.instruction.gates.native_gates import NATIVE_GATES
 from mpqp.execution import AvailableDevice
@@ -44,39 +44,19 @@ from mpqp.tools import Matrix, atol, rand_hermitian_matrix, rtol
 from mpqp.tools.circuit import random_gate, random_noise
 from mpqp.tools.errors import (
     DeviceJobIncompatibleError,
+    RemoteExecutionError,
     UnsupportedGateError,
 )
 from mpqp.tools.maths import matrix_eq, rand_unitary_matrix
+from tests._execution import (
+    LOCAL_SIMULATORS,
+    STATE_VECTOR_DEVICES,
+    UNIVERSAL_SAMPLING_DEVICES,
+)
 
 pi = np.pi
 s = np.sqrt
 e = np.exp
-
-
-LOCAL_SIMULATORS = [
-    pytest.param(
-        IBMDevice.AER_SIMULATOR, id='qiskit', marks=pytest.mark.provider('qiskit')
-    ),
-    pytest.param(
-        GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, id='cirq', marks=pytest.mark.provider('cirq')
-    ),
-    pytest.param(
-        AWSDevice.BRAKET_LOCAL_SIMULATOR,
-        id='braket',
-        marks=pytest.mark.provider('braket'),
-    ),
-    pytest.param(
-        ATOSDevice.MYQLM_PYLINALG, id='myqlm', marks=pytest.mark.provider('myqlm')
-    ),
-    pytest.param(
-        QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
-        id='quantinuum',
-        marks=pytest.mark.provider('quantinuum'),
-    ),
-    pytest.param(
-        MIMIQDevice.LOCAL_STATEVECTOR, id='mimiq', marks=pytest.mark.provider('mimiq')
-    ),
-]
 
 
 def _assert_statevector(result: Result, expected: npt.ArrayLike) -> None:
@@ -107,6 +87,23 @@ def _mark_known_provider_issue(
     )
 
 
+def _mark_prepared_binding_issue(
+    device: AvailableDevice, request: pytest.FixtureRequest
+) -> None:
+    if device == ATOSDevice.MYQLM_PYLINALG:
+        _mark_known_provider_issue(
+            request,
+            'QLM translation coerces symbolic gate parameters to float before prepared binding',
+            TypeError,
+        )
+    elif device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR:
+        _mark_known_provider_issue(
+            request,
+            'TKET conversion rejects Qiskit symbolic ParameterExpressions',
+            ValueError,
+        )
+
+
 state_vector_devices_qiskit: list[AvailableDevice] = [
     device
     for device in IBMDevice
@@ -135,38 +132,6 @@ state_vector_devices_quantinuum: list[AvailableDevice] = [
     device
     for device in QUANTINUUMDevice
     if not device.is_remote() and device.supports_state_vector()
-]
-
-sampling_devices_qiskit: list[AvailableDevice] = [
-    device
-    for device in IBMDevice
-    if not device.is_remote()
-    and device.supports_samples()
-    and not device.has_reduced_gate_set()
-]
-
-sampling_devices_cirq: list[AvailableDevice] = [
-    device
-    for device in GOOGLEDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_braket: list[AvailableDevice] = [
-    device
-    for device in AWSDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_myqlm: list[AvailableDevice] = [
-    device
-    for device in ATOSDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_quantinuum: list[AvailableDevice] = [
-    device
-    for device in QUANTINUUMDevice
-    if not device.is_remote() and device.supports_samples()
 ]
 
 
@@ -226,66 +191,15 @@ list_param_expect_vector = [
 ]
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("parameters, expected_vector", list_param_expect_vector)
-def test_state_vector_result_HEA_ansatz_qiskit(
-    parameters: list[float], expected_vector: npt.NDArray[np.complex128]
-):
-    exec_state_vector_result_HEA_ansatz(
-        parameters, expected_vector, state_vector_devices_qiskit
-    )
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("parameters, expected_vector", list_param_expect_vector)
-def test_state_vector_result_HEA_ansatz_myqlm(
-    parameters: list[float], expected_vector: npt.NDArray[np.complex128]
-):
-    exec_state_vector_result_HEA_ansatz(
-        parameters, expected_vector, state_vector_devices_myqlm
-    )
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("parameters, expected_vector", list_param_expect_vector)
-def test_state_vector_result_HEA_ansatz_cirq(
-    parameters: list[float], expected_vector: npt.NDArray[np.complex128]
-):
-    exec_state_vector_result_HEA_ansatz(
-        parameters, expected_vector, state_vector_devices_cirq
-    )
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("parameters, expected_vector", list_param_expect_vector)
-def test_state_vector_result_HEA_ansatz_braket(
-    parameters: list[float], expected_vector: npt.NDArray[np.complex128]
-):
-    exec_state_vector_result_HEA_ansatz(
-        parameters, expected_vector, state_vector_devices_braket
-    )
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("parameters, expected_vector", list_param_expect_vector)
-def test_state_vector_result_HEA_ansatz_quantinuum(
-    parameters: list[float], expected_vector: npt.NDArray[np.complex128]
-):
-    exec_state_vector_result_HEA_ansatz(
-        parameters, expected_vector, state_vector_devices_quantinuum
-    )
-
-
-def exec_state_vector_result_HEA_ansatz(
+@pytest.mark.parametrize('device', STATE_VECTOR_DEVICES)
+@pytest.mark.parametrize('parameters, expected_vector', list_param_expect_vector)
+def test_state_vector_result_HEA_ansatz(
     parameters: list[float],
     expected_vector: npt.NDArray[np.complex128],
-    state_vector_devices: list[AvailableDevice],
+    device: AvailableDevice,
 ):
-    batch = run(hae_3_qubit_circuit(*parameters), state_vector_devices)
-    assert isinstance(batch, BatchResult)
-    for result in batch:
-        assert isinstance(result, Result)
-        assert matrix_eq(result.amplitudes, expected_vector)
+    result = run(hae_3_qubit_circuit(*parameters), device)
+    assert matrix_eq(result.amplitudes, expected_vector)
 
 
 list_gates_expect_vector = [
@@ -349,70 +263,13 @@ list_gates_expect_vector = [
 ]
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("gates, expected_vector", list_gates_expect_vector)
-def test_state_vector_various_native_gates_qiskit(
-    gates: list[Gate], expected_vector: Matrix
+@pytest.mark.parametrize('device', STATE_VECTOR_DEVICES)
+@pytest.mark.parametrize('gates, expected_vector', list_gates_expect_vector)
+def test_state_vector_various_native_gates(
+    gates: list[Gate], expected_vector: Matrix, device: AvailableDevice
 ):
-    exec_state_vector_various_native_gates(
-        gates, expected_vector, state_vector_devices_qiskit
-    )
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("gates, expected_vector", list_gates_expect_vector)
-def test_state_vector_various_native_gates_braket(
-    gates: list[Gate], expected_vector: Matrix
-):
-    exec_state_vector_various_native_gates(
-        gates, expected_vector, state_vector_devices_braket
-    )
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("gates, expected_vector", list_gates_expect_vector)
-def test_state_vector_various_native_gates_cirq(
-    gates: list[Gate], expected_vector: Matrix
-):
-    exec_state_vector_various_native_gates(
-        gates, expected_vector, state_vector_devices_cirq
-    )
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("gates, expected_vector", list_gates_expect_vector)
-def test_state_vector_various_native_gates_myqlm(
-    gates: list[Gate], expected_vector: Matrix
-):
-    exec_state_vector_various_native_gates(
-        gates, expected_vector, state_vector_devices_myqlm
-    )
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("gates, expected_vector", list_gates_expect_vector)
-def test_state_vector_various_native_gates_quantinuum(
-    gates: list[Gate], expected_vector: Matrix
-):
-    exec_state_vector_various_native_gates(
-        gates, expected_vector, state_vector_devices_quantinuum
-    )
-
-
-def exec_state_vector_various_native_gates(
-    gates: list[Gate],
-    expected_vector: Matrix,
-    state_vector_devices: list[AvailableDevice],
-):
-    batch = run(QCircuit(gates), state_vector_devices)
-    assert isinstance(batch, BatchResult)
-    for result in batch:
-        assert isinstance(result, Result)
-        if isinstance(result.device, GOOGLEDevice):
-            # TODO : Cirq needs atol 1 as some results differ by 0.1
-            assert matrix_eq(result.amplitudes, expected_vector, atol=1)
-        else:
-            assert matrix_eq(result.amplitudes, expected_vector)
+    result = run(QCircuit(gates), device)
+    _assert_statevector(result, expected_vector)
 
 
 list_gates_basis_states = [
@@ -428,7 +285,7 @@ list_gates_basis_states = [
         [H(0), H(2), CNOT(0, 1), Ry(1.87, 1), H(0), CNOT(2, 3), H(4)],
         [
             "00000",
-            "00011",
+            "00001",
             "00110",
             "00111",
             "01000",
@@ -449,56 +306,15 @@ list_gates_basis_states = [
 ]
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("gates, basis_states", list_gates_basis_states)
-def test_sample_basis_state_in_samples_qiskit(
-    gates: list[Gate], basis_states: list[str]
+@pytest.mark.parametrize('device', UNIVERSAL_SAMPLING_DEVICES)
+@pytest.mark.parametrize('gates, basis_states', list_gates_basis_states)
+def test_sample_basis_state_in_samples(
+    gates: list[Gate], basis_states: list[str], device: AvailableDevice
 ):
-    exec_sample_basis_state_in_samples(gates, basis_states, sampling_devices_qiskit)
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("gates, basis_states", list_gates_basis_states)
-def test_sample_basis_state_in_samples_braket(
-    gates: list[Gate], basis_states: list[str]
-):
-    exec_sample_basis_state_in_samples(gates, basis_states, sampling_devices_braket)
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("gates, basis_states", list_gates_basis_states)
-def test_sample_basis_state_in_samples_cirq(gates: list[Gate], basis_states: list[str]):
-    exec_sample_basis_state_in_samples(gates, basis_states, sampling_devices_cirq)
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("gates, basis_states", list_gates_basis_states)
-def test_sample_basis_state_in_samples_myqlm(
-    gates: list[Gate], basis_states: list[str]
-):
-    exec_sample_basis_state_in_samples(gates, basis_states, sampling_devices_myqlm)
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("gates, basis_states", list_gates_basis_states)
-def test_sample_basis_state_in_samples_quantinuum(
-    gates: list[Gate], basis_states: list[str]
-):
-    exec_sample_basis_state_in_samples(gates, basis_states, sampling_devices_quantinuum)
-
-
-def exec_sample_basis_state_in_samples(
-    gates: list[Gate], basis_states: list[str], sampling_devices: list[AvailableDevice]
-):
-    c = QCircuit(gates)
-    c.add(BasisMeasure(list(range(c.nb_qubits)), shots=10000))
-    batch = run(c, sampling_devices)
-    assert isinstance(batch, BatchResult)
-    nb_states = len(basis_states)
-    for result in batch:
-        print(result.device)
-        assert isinstance(result, Result)
-        assert len(result.samples) == nb_states
+    circuit = QCircuit(gates)
+    circuit.add(BasisMeasure(list(range(circuit.nb_qubits)), shots=10000))
+    result = run(circuit, device)
+    assert {sample.bin_str for sample in result.samples} == set(basis_states)
 
 
 list_instruction_proba = [
@@ -514,84 +330,26 @@ list_instruction_proba = [
 ]
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("instructions, probabilities", list_instruction_proba)
-def test_sample_counts_in_trust_interval_qiskit(
-    instructions: list[Gate], probabilities: list[float]
+@pytest.mark.parametrize('device', UNIVERSAL_SAMPLING_DEVICES)
+@pytest.mark.parametrize('instructions, probabilities', list_instruction_proba)
+def test_sample_counts_in_trust_interval(
+    instructions: list[Gate], probabilities: npt.ArrayLike, device: AvailableDevice
 ):
-    exec_sample_counts_in_trust_interval(
-        instructions, probabilities, sampling_devices_qiskit
-    )
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("instructions, probabilities", list_instruction_proba)
-def test_sample_counts_in_trust_interval_cirq(
-    instructions: list[Gate], probabilities: list[float]
-):
-    exec_sample_counts_in_trust_interval(
-        instructions, probabilities, sampling_devices_cirq
-    )
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("instructions, probabilities", list_instruction_proba)
-def test_sample_counts_in_trust_interval_braket(
-    instructions: list[Gate], probabilities: list[float]
-):
-    exec_sample_counts_in_trust_interval(
-        instructions, probabilities, sampling_devices_braket
-    )
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("instructions, probabilities", list_instruction_proba)
-def test_sample_counts_in_trust_interval_myqlm(
-    instructions: list[Gate], probabilities: list[float]
-):
-    exec_sample_counts_in_trust_interval(
-        instructions, probabilities, sampling_devices_myqlm
-    )
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("instructions, probabilities", list_instruction_proba)
-def test_sample_counts_in_trust_interval_quantinuum(
-    instructions: list[Gate], probabilities: list[float]
-):
-    exec_sample_counts_in_trust_interval(
-        instructions, probabilities, sampling_devices_quantinuum
-    )
-
-
-def exec_sample_counts_in_trust_interval(
-    instructions: list[Gate],
-    probabilities: list[float],
-    sampling_devices: list[AvailableDevice],
-):
-    c = QCircuit(instructions)
+    circuit = QCircuit(instructions)
     shots = 50000
     err_rate = 0.2
     err_rate_percentage = 1 - np.power(1 - err_rate, (1 / 2))
-    res = run(c, IBMDevice.AER_SIMULATOR_STATEVECTOR)
-    expected_counts = [int(count) for count in np.round(shots * res.probabilities)]
-    c.add(BasisMeasure(list(range(c.nb_qubits)), shots=shots))
-    batch = run(c, sampling_devices)
-    assert isinstance(batch, BatchResult)
-    for result in batch:
-        assert isinstance(result, Result)
-        print("expected_counts: " + str(expected_counts))
-        counts = result.counts
-        # check if the true value is inside the trust interval
-        for i in range(len(counts)):
-            trust_interval = np.ceil(
-                err_rate_percentage * expected_counts[i] + shots / 15
-            )
-            assert (
-                np.floor(counts[i] - trust_interval)
-                <= expected_counts[i]
-                <= np.ceil(counts[i] + trust_interval)
-            )
+    expected_counts = np.rint(shots * np.asarray(probabilities))
+    circuit.add(BasisMeasure(list(range(circuit.nb_qubits)), shots=shots))
+    result = run(circuit, device)
+    assert len(result.counts) == len(expected_counts)
+    for count, expected in zip(result.counts, expected_counts):
+        trust_interval = np.ceil(err_rate_percentage * expected + shots / 15)
+        assert (
+            np.floor(count - trust_interval)
+            <= expected
+            <= np.ceil(count + trust_interval)
+        )
 
 
 list_gate_obs_vector = [
@@ -1646,18 +1404,7 @@ def test_symbolic_execution_binding(
     original = deepcopy(circuit)
 
     if prepared:
-        if device == ATOSDevice.MYQLM_PYLINALG:
-            _mark_known_provider_issue(
-                request,
-                'QLM translation coerces symbolic gate parameters to float before prepared binding',
-                TypeError,
-            )
-        elif device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR:
-            _mark_known_provider_issue(
-                request,
-                'TKET conversion rejects Qiskit symbolic ParameterExpressions',
-                ValueError,
-            )
+        _mark_prepared_binding_issue(device, request)
         circuit.bind_parameters(device, values)
         result = run(circuit, device)
     else:
@@ -1665,3 +1412,55 @@ def test_symbolic_execution_binding(
 
     _assert_statevector(result, expected)
     assert circuit == original
+
+
+def _unbound_parameter_errors(device: AvailableDevice) -> tuple[type[Exception], ...]:
+    """Allow the SDK errors used to report unresolved parameter values."""
+    if isinstance(device, IBMDevice):
+        from qiskit_aer.aererror import AerError
+
+        return (AerError,)
+    if isinstance(device, AWSDevice):
+        return (NameError,)
+    return (TypeError, ValueError)
+
+
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+@pytest.mark.parametrize('shots', [0, 8], ids=['statevector', 'sampling'])
+def test_direct_binding_rebinding_and_overrides(
+    device: AvailableDevice, shots: int, request: pytest.FixtureRequest
+):
+    theta = symbols('theta')
+    circuit = QCircuit([Ry(theta, 1), BasisMeasure(shots=shots)], nb_qubits=2)
+    original = deepcopy(circuit)
+    _mark_prepared_binding_issue(device, request)
+    zero = [1, 0, 0, 0]
+    one = [0, 1, 0, 0]
+
+    circuit.bind_parameters(device, {'theta': np.pi})
+    np.testing.assert_allclose(run(circuit, device).probabilities, one, atol=atol)
+    circuit.bind_parameters(device, {'theta': 0.0})
+    np.testing.assert_allclose(run(circuit, device).probabilities, zero, atol=atol)
+    np.testing.assert_allclose(
+        run(circuit, device, values={'theta': np.pi}).probabilities, one, atol=atol
+    )
+    np.testing.assert_allclose(run(circuit, device).probabilities, zero, atol=atol)
+    assert circuit == original
+    assert circuit.variables() == {theta}
+
+    circuit.add(X(0))
+    with pytest.raises(_unbound_parameter_errors(device)):
+        run(circuit, device)
+
+
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_execution_rejects_unbound_parameters(device: AvailableDevice):
+    theta = symbols('theta')
+    with pytest.raises(_unbound_parameter_errors(device)):
+        run(QCircuit([Ry(theta, 2)], nb_qubits=3), device)
+
+
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+def test_local_simulator_rejects_submission(device: AvailableDevice):
+    with pytest.raises(RemoteExecutionError):
+        submit(QCircuit([X(0)]), device)
