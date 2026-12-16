@@ -14,7 +14,6 @@ from mpqp import (
 )
 from mpqp.execution.devices import AvailableDevice
 
-
 LOCAL_DEVICE_TYPES = {
     'qiskit': IBMDevice,
     'cirq': GOOGLEDevice,
