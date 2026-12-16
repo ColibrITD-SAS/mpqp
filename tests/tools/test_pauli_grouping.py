@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from mpqp import (
@@ -16,6 +17,26 @@ from mpqp import (
 )
 from mpqp.execution.devices import AvailableDevice
 from mpqp.tools.circuit import random_circuit
+from mpqp.tools.pauli_grouping import build_pauli_monomial_expectation_value
+
+
+@pytest.mark.parametrize(
+    "probabilities, shots, expected_error",
+    [
+        ([0.8, 0.2], 100, 0.08),
+        ([0.8, 0.2], 0, 0.0),
+        ([1.0, 0.0], 100, 0.0),
+        ([1.0 + 1e-12, 0.0], 100, 0.0),
+    ],
+)
+def test_pauli_standard_error(
+    probabilities: list[float], shots: int, expected_error: float
+):
+    _, errors = build_pauli_monomial_expectation_value(
+        probabilities, {"pZ": np.array([1, -1], dtype=np.int8)}, shots
+    )
+
+    assert errors == pytest.approx({"pZ": expected_error})
 
 
 @pytest.mark.provider("qiskit")

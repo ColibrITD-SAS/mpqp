@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Union
 
 from mpqp.core.circuit import QCircuit
@@ -154,7 +155,8 @@ def run_cirq_observable(
         simulator: The simulator on which the circuit is ran.
 
     Returns:
-        A result containing the expectation values of the observables.
+        A result containing the expectation values and per-term standard errors
+        of their estimated means. Exact expectations have zero standard error.
     """
     from cirq.ops.linear_combinations import PauliSum as CirqPauliSum
     from cirq.ops.pauli_string import PauliString as CirqPauliString
@@ -193,8 +195,6 @@ def run_cirq_observable(
                 observables=cirq_obs,
                 num_samples=job.measure.shots,
             )
-            import math
-
             for i, res in enumerate(local_result[0]):
                 expectation_values.update({f"{monomials[i].name}": res})
                 variance = (
@@ -219,7 +219,9 @@ def run_cirq_observable(
             )
             for i, res in enumerate(local_result):
                 expectation_values.update({f"{monomials[i].name}": res.mean})
-                variances.update({f"{monomials[i].name}": res.variance})
+                variances.update(
+                    {f"{monomials[i].name}": math.sqrt(max(0.0, res.variance))}
+                )
 
         from mpqp.tools.pauli_grouping import build_pauli_grouping_result
 
@@ -283,7 +285,10 @@ def run_cirq_observable(
                 )
                 if TYPE_CHECKING:
                     assert isinstance(pauli_mono, list)
-                variances = {pm: r.variance for pm, r in zip(pauli_mono, results)}
+                variances = {
+                    pm: math.sqrt(max(0.0, r.variance))
+                    for pm, r in zip(pauli_mono, results)
+                }
                 expectation_values.update(
                     {
                         f"observable_{len(expectation_values)}": sum(

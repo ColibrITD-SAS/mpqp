@@ -28,20 +28,30 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.provider("cirq")
-@pytest.mark.parametrize("shots", [0, 1000])
-def test_single_grouped_observable_preserves_variance(shots: int):
+@pytest.mark.parametrize("optimized, shots", [(True, 0), (True, 1000), (False, 1000)])
+def test_single_observable_reports_standard_error(shots: int, optimized: bool):
     from cirq.sim.sparse_simulator import Simulator
 
-    circuit = QCircuit([H(0), ExpectationMeasure(Observable(pZ), shots=shots)])
+    circuit = QCircuit(
+        [
+            H(0),
+            ExpectationMeasure(
+                Observable(pZ), shots=shots, optimize_measurement=optimized
+            ),
+        ]
+    )
     with patch("cirq.sim.sparse_simulator.Simulator", return_value=Simulator(seed=42)):
         result = run(circuit, GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
 
     mean = result.expectation_values
     assert isinstance(mean, float)
     # For Pauli outcomes +/-1, the unbiased variance of the sample mean is
-    # (1 - mean**2) / (shots - 1). Exact expectation values have zero variance.
-    expected_variance = 0.0 if shots == 0 else (1 - mean**2) / (shots - 1)
-    assert result.error == pytest.approx({"pZ": expected_variance})
+    # (1 - mean**2) / (shots - 1). The standard error is its square root.
+    expected_error = 0.0 if shots == 0 else np.sqrt((1 - mean**2) / (shots - 1))
+    if isinstance(result.error, dict):
+        assert list(result.error.values()) == pytest.approx([expected_error])
+    else:
+        assert result.error == pytest.approx(expected_error)
     assert result.shots == shots
 
 

@@ -135,7 +135,7 @@ def build_pauli_monomial_expectation_value(
     monomial_eigenvalues: dict[str, npt.NDArray[np.int8]],
     nb_shots: int = 0,
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Compute unit-coefficient Pauli expectations and estimator variances.
+    """Compute unit-coefficient Pauli expectations and standard errors.
 
     Args:
         counts: Probabilities in computational-basis order.
@@ -144,8 +144,10 @@ def build_pauli_monomial_expectation_value(
         nb_shots: Number of measurement shots, or zero for exact probabilities.
 
     Returns:
-        The expectation and variance of the estimated mean for each monomial.
-        Exact expectations have zero estimator variance.
+        The expectation and standard error of the estimated mean for each
+        unit-coefficient monomial. Standard errors are computed as
+        ``sqrt(max(0, 1 - mean**2) / nb_shots)``. Exact expectations have zero
+        standard error.
     """
 
     exp_values: dict[str, float] = {}
@@ -155,30 +157,32 @@ def build_pauli_monomial_expectation_value(
     for name, e in monomial_eigenvalues.items():
         local_exp_value = np.dot(np.array(counts), e)
         exp_values.update({name: local_exp_value})
-        local_variance = (
+        standard_error = (
             math.sqrt(max(0.0, 1.0 - local_exp_value**2) / nb_shots)
             if nb_shots != 0
             else 0.0
         )
-        error.update({name: local_variance})
+        error.update({name: standard_error})
     return (exp_values, error)
 
 
 def build_pauli_grouping_result(
     job: Job, expectation_values: dict[str, float], variance: Optional[dict[str, Any]]
 ) -> Result:
-    """Build observable results while retaining per-monomial variances.
+    """Build observable results while retaining per-monomial standard errors.
 
     Args:
         job: Observable job associated with the result.
         expectation_values: Expectations of unit-coefficient Pauli monomials,
             keyed by monomial name.
-        variance: Per-monomial variances keyed by the same names, or ``None``
+        variance: Per-monomial standard errors keyed by the same names, or ``None``
             when unavailable.
 
     Returns:
-        A result containing the observable expectations and their per-monomial
-        variance information. Unavailable variance is represented by ``None``.
+        A result containing the observable expectations and a dictionary of
+        standard errors for the unit-coefficient monomials. These errors are not
+        the combined uncertainty of each weighted observable. Unavailable errors
+        are represented by ``None``.
     """
     results, errors = {}, {}
     if TYPE_CHECKING:
