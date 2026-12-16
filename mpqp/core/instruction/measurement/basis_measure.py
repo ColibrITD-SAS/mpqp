@@ -80,7 +80,7 @@ class BasisMeasure(Measure):
             isinstance(basis, VariableSizeBasis)
             and basis._dynamic  # pyright: ignore[reportPrivateUsage]
         ):
-            if self.targets:
+            if len(self.targets) > 0:
                 basis.set_size(len(self.targets))
         else:
             self._dynamic = False
@@ -135,7 +135,7 @@ class BasisMeasure(Measure):
         if isinstance(self.basis, ComputationalBasis):
             return []
         gate = self.basis.to_instruction()
-        if self.targets:
+        if len(self.targets) > 0:
             gate.targets = list(self.targets)
         return [gate]
 
