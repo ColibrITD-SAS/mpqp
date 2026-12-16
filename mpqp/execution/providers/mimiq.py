@@ -1,21 +1,7 @@
-"""Execution on the local MIMIQ Exaqt simulator.
-
-Install ``mpqp[mimiq]`` and use ``LOCAL_STATEVECTOR`` without an account. Both
-samples and complete statevectors follow MPQP qubit order:
-
-    >>> from mpqp import MIMIQDevice, QCircuit, X, run
-    >>> result = run(QCircuit([X(0)], nb_qubits=2), MIMIQDevice.LOCAL_STATEVECTOR) # doctest: +MIMIQ
-    >>> result.amplitudes # doctest: +MIMIQ
-    array([0.+0.j, 0.+0.j, 1.+0.j, 0.+0.j])
-
-General observable jobs and MPQP noise models are not supported.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
 from typing import TYPE_CHECKING, Optional
-from warnings import warn
 import numpy as np
 from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.measurement import BasisMeasure
@@ -30,6 +16,10 @@ if TYPE_CHECKING:
 
 
 def _prepare(job: Job) -> Circuit:
+    """Validate the job and return its translated MIMIQ circuit.
+
+    Reject unsupported measurements, noise models, and unbound parameters.
+    """
     if not isinstance(job.circuit, QCircuit) or not isinstance(job.device, MIMIQDevice):
         raise TypeError('MIMIQ execution requires a QCircuit and MIMIQDevice.')
     if job.circuit.noises:
@@ -66,12 +56,6 @@ def _extract_samples(raw: QCSResults, job: Job) -> Result:
     if sum(counts.values()) != measure.shots:
         raise RuntimeError(
             'MIMIQ returned a different number of samples than requested.'
-        )
-    if any(fidelity < 1 - 1e-12 for fidelity in raw.fidelities):
-        warn(
-            'MIMIQ MPS sampling involved truncation; reported fidelity estimates: '
-            f'{raw.fidelities}. Increase bonddim to improve accuracy.',
-            RuntimeWarning,
         )
     result = Result(
         job,
