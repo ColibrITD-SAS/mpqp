@@ -45,6 +45,7 @@ from mpqp.execution.vqa.optimizer import (
     OptimizerInput,
     OptimizerOptions,
     run_optimizer,
+    run_optimizer_result,
 )
 from mpqp.noise import NoiseModel
 from mpqp.tools.errors import RemoteExecutionError
@@ -1049,7 +1050,7 @@ class VQAModule:
                 raise ValueError(
                     "CMAES does not accept jac; configure its bounds in optimizer_options."
                 )
-            loss, params = run_optimizer(
+            res = run_optimizer_result(
                 objective,
                 Optimizer.CMAES,
                 initial,
@@ -1058,7 +1059,6 @@ class VQAModule:
                 batch_eval=batch_objective if eval_func is None else None,
                 generation_best=self.result.generation_best,
             )
-            res = OptimizeResult(fun=loss, x=params)
         elif isinstance(optimizer_data.method, Optimizer):
             res = scipy_minimize(
                 objective,

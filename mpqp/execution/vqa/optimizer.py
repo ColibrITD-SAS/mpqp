@@ -48,6 +48,30 @@ def run_optimizer(
     ] = None,
     generation_best: Optional[list[tuple[float, tuple[float, ...]]]] = None,
 ) -> tuple[float, npt.NDArray[np.float64]]:
+    """Return the best loss and parameters. See :func:`run_optimizer_result`."""
+    result = run_optimizer_result(
+        eval_func,
+        method,
+        init_params,
+        optimizer_options,
+        callback,
+        batch_eval,
+        generation_best,
+    )
+    return float(result.fun), np.asarray(result.x, dtype=float)
+
+
+def run_optimizer_result(
+    eval_func: OptimizableFunc,
+    method: Optimizer,
+    init_params: OptimizerInput,
+    optimizer_options: Optional[OptimizerOptions] = None,
+    callback: Optional[Callable[[OptimizerInput], None]] = None,
+    batch_eval: Optional[
+        Callable[[Sequence[npt.NDArray[np.float64]]], Sequence[float]]
+    ] = None,
+    generation_best: Optional[list[tuple[float, tuple[float, ...]]]] = None,
+) -> OptimizeResult:
     """Minimize an objective using SciPy or the optional CMA-ES implementation.
 
     Args:
@@ -64,7 +88,9 @@ def run_optimizer(
             cost and corresponding parameters to before calling ``callback``.
 
     Returns:
-        Best loss reported by the optimizer and its corresponding parameters.
+        Best loss and parameters in a SciPy result. For CMA-ES,
+        ``termination_criteria`` contains the native stopping conditions
+        and ``message`` lists their names.
 
     Raises:
         ImportError: If CMA-ES is selected but the ``cma`` package is unavailable.
@@ -85,7 +111,7 @@ def run_optimizer(
         )
         es = cma.CMAEvolutionStrategy([float(x) for x in x0], sigma0, options)
 
-        while not es.stop():
+        while not (stop := es.stop()):
             solutions = es.ask()
 
             if batch_eval is not None:
@@ -109,16 +135,17 @@ def run_optimizer(
             if callback is not None:
                 callback(np.asarray(es.best.x, dtype=float))
 
-        return float(es.result.fbest), np.asarray(es.result.xbest, dtype=float)
+        return OptimizeResult(
+            fun=float(es.result.fbest),
+            x=np.asarray(es.result.xbest, dtype=float),
+            termination_criteria=dict(stop),
+            message=", ".join(stop),
+        )
 
-    result: OptimizeResult = scipy_minimize(
+    return scipy_minimize(
         eval_func,
         x0=x0,
         method=method.value,
         options=options,
         callback=callback,
     )
-    best_value = float(result.fun)
-    best_params = np.asarray(result.x, dtype=float)
-
-    return best_value, best_params

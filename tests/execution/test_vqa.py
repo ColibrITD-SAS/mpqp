@@ -980,6 +980,34 @@ def test_cmaes_returns_best_candidate_and_preserves_options() -> None:
     assert options == before
 
 
+@pytest.mark.parametrize(
+    ("maxiter", "extra_options", "criterion", "limit"),
+    [(2, {}, "maxiter", 2), (20, {"tolfun": 1.0}, "tolfun", 1.0)],
+)
+def test_cmaes_reports_native_stopping_condition(
+    maxiter: int, extra_options: dict[str, float], criterion: str, limit: float
+) -> None:
+    pytest.importorskip("cma")
+    vqa = VQAModule(circuit(), DEVICE, parameters=[theta, scale])
+    result = vqa.minimize(
+        OptimizerData(
+            Optimizer.CMAES,
+            [0.4, 0.6],
+            maxiter=maxiter,
+            optimizer_options={"seed": 42, "verbose": -9, **extra_options},
+        ),
+        eval_func=lambda x: float(np.dot(x, x)),
+    )
+    optimizer = result.optimizer_results
+    assert optimizer is not None
+    assert optimizer.termination_criteria == {criterion: limit}
+    assert optimizer.message == criterion
+    if criterion == "maxiter":
+        assert len(result.generation_best) == maxiter
+    else:
+        assert 0 < len(result.generation_best) < maxiter
+
+
 @pytest.mark.parametrize("by_block", [False, True])
 def test_cmaes_uses_vectorized_cost_for_every_generation(by_block: bool) -> None:
     pytest.importorskip("cma")
