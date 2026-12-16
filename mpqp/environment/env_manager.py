@@ -91,7 +91,6 @@ def get_env_variable(key: str) -> str:
         ''
 
     """
-    assert isinstance(key, str), "Key must be a string"
     _create_config_if_needed()
     load_env_variables()
 
@@ -151,7 +150,6 @@ def remove_env_variable(key: str) -> bool:
         >>> get_env_variable("RaNdOM")
         ''
     """
-    assert isinstance(key, str), "key must be a string"
     _create_config_if_needed()
 
     removed = True
