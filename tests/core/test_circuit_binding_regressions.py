@@ -510,7 +510,10 @@ def test_binding_preserves_pre_measurement_basis():
         pytest.param(
             AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
         ),
-        pytest.param(QUANTINUUMDevice.TKET_AER_SIMULATOR, marks=pytest.mark.provider("quantinuum")),
+        pytest.param(
+            QUANTINUUMDevice.TKET_AER_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
     ],
 )
 def test_binding_preserves_pre_measurement_basis(device: IBMDevice | AWSDevice):
@@ -534,9 +537,7 @@ def _hadamard_measurement_cases():
     return [
         pytest.param([H(0), H(1)], 2, [0, 1], "00", id="plus-plus"),
         pytest.param([X(0), H(0), H(1)], 2, [0, 1], "10", id="minus-plus"),
-        pytest.param(
-            [X(0), X(1), X(2), H(2)], 3, [2], "1", id="subset-of-register"
-        ),
+        pytest.param([X(0), X(1), X(2), H(2)], 3, [2], "1", id="subset-of-register"),
     ]
 
 
