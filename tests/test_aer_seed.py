@@ -36,6 +36,12 @@ def test_aer_seed_streams(
     assert test_seeds[0] != test_seeds[1]
     assert test_seeds != setup_seeds
 
+    plugin.pytest_runtest_protocol(request.node)  # pyright: ignore[reportArgumentType]
+    assert simulator.run(None) == test_seeds[0]
+    with plugin.database_setup():
+        assert [simulator.run(None), simulator.run(None)] == setup_seeds
+    assert simulator.run(None) == test_seeds[1]
+
     # Another test and its call count cannot change this test's stream.
     plugin.reset("test:another-test")
     simulator.run(None)

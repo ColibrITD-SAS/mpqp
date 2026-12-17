@@ -144,7 +144,7 @@ from mpqp.translation.qasm.qasm_to_braket import (
 )
 from mpqp.translation.qasm.qasm_to_mpqp import qasm2_parse
 from mpqp.translation.qiskit import *
-from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._mpqp_files import isolated_mpqp_files
 
 theta, k = symbols("θ k")
 obs = Observable(np.array([[0, 1], [1, 0]]))
@@ -235,7 +235,7 @@ def run_doctest(
         )
         if not long_tests or "all" not in active_providers:
             return
-        database = request.config.stash[STORAGE_SEED]
+        database = request.getfixturevalue("storage_seed")
 
     needs_isolation = needs_storage or "env" in root + filename
     for test in finder.find(my_module, "mpqp", globs=test_globals):
