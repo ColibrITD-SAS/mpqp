@@ -267,9 +267,10 @@ class CircuitBinding:
         circuits = normalized_circuits
 
         if isinstance(values, Sequence):
-            parameters = list(values)
-            if not parameters:
+            if len(values)==0:
                 raise ValueError("CircuitBinding values cannot be empty.")
+            parameters = list(values)
+            
         elif values is not None:
             parameters = [values]
         else:
