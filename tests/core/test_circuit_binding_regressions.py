@@ -13,6 +13,7 @@ from mpqp import (
     BasisMeasure,
     ExpectationMeasure,
     IBMDevice,
+    QUANTINUUMDevice,
     Observable,
     QCircuit,
     Ry,
@@ -500,6 +501,95 @@ def test_binding_preserves_pre_measurement_basis():
     result = run(binding, IBMDevice.AER_SIMULATOR)
     assert isinstance(result, BatchResult)
     assert result.results[0].counts == [16, 0]
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(IBMDevice.AER_SIMULATOR, marks=pytest.mark.provider("qiskit")),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+        pytest.param(QUANTINUUMDevice.TKET_AER_SIMULATOR, marks=pytest.mark.provider("quantinuum")),
+    ],
+)
+def test_binding_preserves_pre_measurement_basis(device: IBMDevice | AWSDevice):
+    from mpqp import H
+    from mpqp.core.instruction.measurement.basis import HadamardBasis
+
+    measure = BasisMeasure(shots=16, basis=HadamardBasis())
+    binding = CircuitBinding(QCircuit([H(0)]), measurements=measure)
+    result = run(binding, device)
+    assert isinstance(result, BatchResult)
+    assert result.results[0].counts == [16, 0]
+
+
+def _hadamard_measurement_cases():
+    from mpqp import H
+
+    # (preparation, nb_qubits, targets, expected bitstring)
+    # Each preparation produces an eigenvector of the X basis, so the expected
+    # outcome is deterministic. A measurement performed in the computational
+    # basis instead returns uniformly random bits.
+    return [
+        pytest.param([H(0), H(1)], 2, [0, 1], "00", id="plus-plus"),
+        pytest.param([X(0), H(0), H(1)], 2, [0, 1], "10", id="minus-plus"),
+        pytest.param(
+            [X(0), X(1), X(2), H(2)], 3, [2], "1", id="subset-of-register"
+        ),
+    ]
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize(
+    "preparation, nb_qubits, targets, expected", _hadamard_measurement_cases()
+)
+def test_braket_binding_measures_in_hadamard_basis(
+    preparation: list[Any], nb_qubits: int, targets: list[int], expected: str
+):
+    from mpqp import HadamardBasis
+
+    shots = 32
+    expected_counts = [0] * 2 ** len(targets)
+    expected_counts[int(expected, 2)] = shots
+
+    # Reference: the same measurement outside of a binding.
+    reference = run(
+        QCircuit(
+            [*preparation, BasisMeasure(targets, shots=shots, basis=HadamardBasis())],
+            nb_qubits=nb_qubits,
+        ),
+        AWSDevice.BRAKET_LOCAL_SIMULATOR,
+    )
+    assert isinstance(reference, Result)
+    assert reference.counts == expected_counts
+
+    binding = CircuitBinding(
+        QCircuit(preparation, nb_qubits=nb_qubits),
+        measurements=BasisMeasure(targets, shots=shots, basis=HadamardBasis()),
+    )
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert isinstance(result, BatchResult)
+    assert result.results[0].counts == expected_counts
+
+
+@pytest.mark.provider("braket")
+def test_braket_binding_sweep_keeps_measurement_basis_per_row():
+    from mpqp import HadamardBasis
+
+    shots = 64
+    theta = Symbol("theta")
+    # Ry(pi/2)|0> = |+> and Ry(-pi/2)|0> = |->: outcomes 0 then 1 in the X basis.
+    # The two rows share one circuit, so Braket packs them into a single
+    # program with two input sets.
+    binding = CircuitBinding(
+        QCircuit([Ry(theta, 0)]),
+        values=[{theta: np.pi / 2}, {theta: -np.pi / 2}],
+        measurements=BasisMeasure([0], shots=shots, basis=HadamardBasis()),
+    )
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert isinstance(result, BatchResult)
+    assert [r.counts for r in result.results] == [[shots, 0], [0, shots]]
 
 
 @pytest.mark.provider("qiskit")
