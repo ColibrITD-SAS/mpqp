@@ -172,10 +172,14 @@ class Qubo(ABC):
         current._degree = max(self._degree, other._degree)
         return current
 
-    def __rsub__(self, other: Union["Qubo", int, float]) -> "Qubo":
-        if other == 0:
-            return -self
-        return self - other
+    def __rsub__(self, other: object) -> "Qubo":
+        if isinstance(other, (int, float)):
+            if other == 0:
+                return -self
+            other = QuboConstant(other)
+        if isinstance(other, Qubo):
+            return other.__sub__(self)
+        return NotImplemented
 
     def __mul__(self, other: Union["Qubo", int, float]) -> "Qubo":
         degree = self._degree
@@ -524,6 +528,12 @@ class Qubo(ABC):
         elif isinstance(self, UnaryOperation):
             if self.right and isinstance(self.right, (UnaryOperation, BinaryOperation)):
                 return f"{self.value}({right_str})"
+        elif (
+            isinstance(self.value, Subtraction)
+            and self.right is not None
+            and isinstance(self.right.value, (Addition, Subtraction))
+        ):
+            right_str = f"({right_str})"
         return left_str + str(self.value) + right_str
 
     def simplify(self) -> "Qubo":

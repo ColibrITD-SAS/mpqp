@@ -1,2 +1,2 @@
-myqlm==1.12.4
+myqlm==1.14.0
 myqlm-interop
