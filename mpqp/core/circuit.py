@@ -2574,9 +2574,9 @@ class QCircuit:
             )
 
         elif isinstance(device, QUANTINUUMDevice):
-            from pytket import Circuit as tket_Circuit
+            if TYPE_CHECKING:
+                assert isinstance(transpiled, tket_Circuit)
 
-            assert isinstance(transpiled, tket_Circuit)
             from mpqp.translation.tket import bind_tket_parameters
 
             return bind_tket_parameters(
