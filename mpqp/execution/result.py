@@ -142,15 +142,13 @@ class StateVector:
             A sample for each basis state with a nonzero probability.
 
         Example:
-            >>> state_vector = StateVector(
-            ...     np.array([1, 0, 0, -1]) / np.sqrt(2), 2
-            ... )
+            >>> state_vector = StateVector(np.array([1, 1, 1, -1]) / 2, 2)
             >>> samples = state_vector.to_sample_list()
-            >>> [
-            ...     (sample.index, bool(np.isclose(sample.probability, 0.5)))
-            ...     for sample in samples
-            ... ]
-            [(0, True), (3, True)]
+            >>> samples  # doctest: +NORMALIZE_WHITESPACE
+            [Sample(2, index=0, count=None, probability=0.25),
+             Sample(2, index=1, count=None, probability=0.25),
+             Sample(2, index=2, count=None, probability=0.25),
+             Sample(2, index=3, count=None, probability=0.25)]
 
         """
         return [
@@ -626,9 +624,12 @@ class Result:
                     observables = f"\n  Observables: {[o.pauli_string for o in self.job.measure.observables]}"
                 else:
                     observables = ""
-                return f"""{header}
+                return (
+                    f"""{header}
   Expectation value: {self.expectation_values}
-  Error/Variance: {self.error}""" + observables
+  Error/Variance: {self.error}"""
+                    + observables
+                )
             else:
                 if TYPE_CHECKING:
                     assert isinstance(self.expectation_values, dict)
