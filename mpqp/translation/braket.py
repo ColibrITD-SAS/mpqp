@@ -237,6 +237,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         bracket_pre_measure = pre_measure.to_other_language(
                             Language.BRAKET
                         )
+                        print(targets)
                         braket_circuit.add(bracket_pre_measure, targets)
                 if not skip_measurements:
                     if isinstance(instruction, BasisMeasure) and instruction.shots != 0:
@@ -628,9 +629,10 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         )
                     )
             else:
-                targets = measurement.targets
-                executable_circuit = provider_circuit.copy()
-                executable_circuit.measure(targets)
+                translation = mpqp_to_braket(
+                    QCircuit([measurement], nb_qubits=circuit.nb_qubits)
+                )
+                executable_circuit = provider_circuit.copy() + translation
                 if braket_values is not None:
                     entries.append(BraketBinding(executable_circuit, braket_values))
                 else:

@@ -592,22 +592,17 @@ class ExpectationMeasure(Measure):
             All the monomials in the measure.
         """
         monomials: list[PauliStringMonomial] = []
-        for obs in self.observables:
-            if not obs.is_pauli_set:
-                from warnings import warn
+        if any(not obs.is_pauli_set for obs in self.observables):
+            from warnings import warn
 
-                warn(
-                    "The observable has not a set Pauli String, the inputted matrix"
-                    " is going to be converted into a Pauli String, this may lead "
-                    "to low performances."
-                )
+            warn(
+                "The observable has not a set Pauli String, the inputted matrix"
+                " is going to be converted into a Pauli String, this may lead "
+                "to low performances."
+            )
+        for obs in self.observables:
             for monom in obs.pauli_string.monomials:
-                found = False
-                for m in monomials:
-                    if monom.name == m.name:
-                        found = True
-                        break
-                if not found:
+                if all(monom.name != m.name for m in monomials):
                     monomials.append(monom)
         return monomials
 
