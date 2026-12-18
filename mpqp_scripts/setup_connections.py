@@ -1,10 +1,13 @@
 #! /usr/bin/env python3
-"""The ``setup_connections`` script guides you through configuring accounts for
-supported remote backends.
+"""The ``setup_connections`` script guides you through configuring connections
+to the remote providers supported by MPQP.
 
-MPQP stores its connection configuration in ``~/.mpqp/.env``. Authentication
-methods and credential storage depend on the provider; consult the corresponding
-connection documentation for details.
+Run it from a terminal and follow the prompts. Before starting, make sure you
+have the account information or credentials required by the selected provider.
+
+MPQP stores connection configuration in ``~/.mpqp/.env``. Credential storage
+depends on the provider; Amazon Braket uses the standard shared AWS config and
+credentials files. Consult each provider's connection documentation for details.
 """
 
 import os
@@ -91,7 +94,7 @@ def delete_config():
             delete_ibm_account()
         if get_env_variable("QLM_CONFIGURED") == "True":
             delete_qlm_account()
-        if get_env_variable("AWS_CONFIGURED") == "True":
+        if get_env_variable("BRAKET_CONFIGURED") == "True":
             delete_aws_braket_account()
         if get_env_variable("IONQ_CONFIGURED") == "True":
             delete_ionq_account()
