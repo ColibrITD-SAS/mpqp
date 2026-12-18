@@ -6,12 +6,9 @@ import warnings
 from doctest import SKIP, DocTest, DocTestFinder, DocTestRunner, register_optionflag
 from functools import partial
 from pathlib import Path
-from types import TracebackType
-from typing import Any, Optional, Type
 
 import pytest
 from anytree import Node
-from dotenv import dotenv_values, set_key, unset_key
 from matplotlib import pyplot as plt
 from numpy.random import default_rng
 from sympy import symbols
@@ -24,10 +21,6 @@ from mpqp.core.instruction.gates.gate_decomposition import (
 )
 from mpqp.core.instruction.measurement import PauliString, pauli_string
 from mpqp.environment.env_manager import (
-    _create_config_if_needed,  # pyright: ignore[reportPrivateUsage]
-)
-from mpqp.environment.env_manager import (
-    MPQP_ENV,
     get_env_variable,
     get_existing_config_str,
     load_env_variables,
@@ -151,6 +144,8 @@ from mpqp.translation.qasm.qasm_to_braket import (
 )
 from mpqp.translation.qasm.qasm_to_mpqp import qasm2_parse
 from mpqp.translation.qiskit import *
+from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._numpy_seed import rng_with_fallback
 
 theta, k = symbols("θ k")
 obs = Observable(np.array([[0, 1], [1, 0]]))
@@ -158,88 +153,11 @@ obs = Observable(np.array([[0, 1], [1, 0]]))
 sys.path.insert(0, os.path.abspath("."))
 
 
-class EnvRunner:
-    def __enter__(self):
-        _create_config_if_needed()
-        env = get_existing_config_str()
-
-        # Unset keys from the .env file
-        val = dotenv_values(MPQP_ENV)
-        for key in val.keys():
-            set_key(MPQP_ENV, key, "")
-            load_env_variables()
-            if os.getenv(key) is not None:
-                del os.environ[key]
-
-        # Write the content to the backup file
-        MPQP_ENV.with_suffix(".env_tmp").open("w").write(env)
-        MPQP_ENV.open("w").close()
-
-    def __exit__(
-        self,
-        exc_type: Optional[Type[BaseException]],
-        exc_value: Optional[BaseException],
-        exc_tb: Optional[TracebackType],
-    ):
-        backup_env = MPQP_ENV.with_suffix(".env_tmp").open("r").read()
-
-        # Unset keys from the .env file
-        val = dotenv_values(MPQP_ENV)
-        for key in val.keys():
-            set_key(MPQP_ENV, key, "")
-            load_env_variables()
-            if os.getenv(key) is not None:
-                del os.environ[key]
-
-        # Reload configuration from backup file
-        open(MPQP_ENV, "w").write(backup_env)
-        load_env_variables()
-
-
-class DBRunner:
-    original_local_storage_location: str
-
-    def __init__(self, filename: str):
-        self.filename = filename
-
-    def __enter__(self):
-        import shutil
-
-        db_original = Path("tests/local_storage/test_local_storage.db").absolute()
-        db_temp = Path(
-            f"tests/local_storage/test_local_storage_{self.filename}.db"
-        ).absolute()
-
-        with open(db_original, "rb") as src, open(db_temp, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-
-        self.original_local_storage_location = get_env_variable("DB_PATH")
-        setup_local_storage(
-            f"tests/local_storage/test_local_storage_{self.filename}.db"
-        )
-
-    def __exit__(
-        self,
-        exc_type: Optional[Type[BaseException]],
-        exc_value: Optional[BaseException],
-        exc_tb: Optional[TracebackType],
-    ):
-
-        os.remove(
-            os.path.join(
-                os.getcwd(),
-                f"tests/local_storage/test_local_storage_{self.filename}.db",
-            )
-        )
-        setup_local_storage(self.original_local_storage_location or None)
-
-
 test_globals = globals().copy()
 test_globals.update(locals())
 
 file_to_pass = ["connection", "noise_methods", "remote_handle"]
 files_needing_db = ["local_storage", "result", "job"]
-unsafe_files = ["env"] + files_needing_db
 
 
 finder = DocTestFinder()
@@ -269,9 +187,7 @@ PROVIDER_FLAGS = {
 }
 
 
-def stable_random(*args: Any, **kwargs: Any):
-    user_seed = args[0] if len(args) != 0 else None
-    return default_rng(user_seed or 351)
+stable_random = rng_with_fallback(351)
 
 
 def run_doctest(
@@ -309,7 +225,18 @@ def run_doctest(
         .replace("\\", ".")
         .replace("/", ".")
     )
-    safe_needed = any(str in root + filename for str in unsafe_files)
+    needs_storage = any(name in root + filename for name in files_needing_db)
+    database = None
+    if needs_storage:
+        long_tests = not (
+            request.config.getoption("--long-local")
+            and request.config.getoption("--long")
+        )
+        if not long_tests or "all" not in active_providers:
+            return
+        database = request.config.stash[STORAGE_SEED]
+
+    needs_isolation = needs_storage or "env" in root + filename
     for test in finder.find(my_module, "mpqp", globs=test_globals):
         if (
             test.docstring
@@ -327,16 +254,13 @@ def run_doctest(
                     if flag in flags and flag in skip_provider_flags.values():
                         example.options[SKIP] = True
 
-            if safe_needed:
-                with EnvRunner():
-                    if any(name in root + filename for name in files_needing_db):
-                        if (
-                            "--long-local" in sys.argv or "--long" in sys.argv
-                        ) and "all" in active_providers:
-                            with DBRunner(test.name):
-                                assert runner.run(test).failed == 0
-                    else:
-                        assert runner.run(test).failed == 0
+            if needs_isolation:
+                with (
+                    isolated_mpqp_files(database) as home,
+                    monkeypatch.context() as files,
+                ):
+                    files.chdir(home)
+                    assert runner.run(test).failed == 0
             else:
                 assert runner.run(test).failed == 0
 

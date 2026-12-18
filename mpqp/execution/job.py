@@ -304,22 +304,22 @@ class Job:
         Example:
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
 
         """
         from mpqp.local_storage.load import get_all_jobs
@@ -337,7 +337,7 @@ class Job:
 
         Example:
             >>> Job.load_by_local_id(1) # doctest: +ELLIPSIS
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
         """
         from mpqp.local_storage.load import get_jobs_with_id
 
@@ -349,9 +349,9 @@ class Job:
         Uses :func:`~mpqp.local_storage.load.get_jobs_with_job`.
 
         Example:
-            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2, label="circuit 1"), IBMDevice.AER_SIMULATOR)
+            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2), IBMDevice.AER_SIMULATOR)
             >>> print(job.load_similar()) # doctest: +ELLIPSIS
-            [Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)]
+            [Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)]
         """
         from mpqp.local_storage.load import get_jobs_with_job
 
@@ -377,15 +377,15 @@ class Job:
         Example:
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
             ...
             >>> Job.delete_by_local_id(1)
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
             ...
 
         """
