@@ -6,7 +6,6 @@ import warnings
 from doctest import SKIP, DocTest, DocTestFinder, DocTestRunner, register_optionflag
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 from anytree import Node
@@ -145,6 +144,7 @@ from mpqp.translation.qasm.qasm_to_braket import (
 from mpqp.translation.qasm.qasm_to_mpqp import qasm2_parse
 from mpqp.translation.qiskit import *
 from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._numpy_seed import rng_with_fallback
 
 theta, k = symbols("θ k")
 obs = Observable(np.array([[0, 1], [1, 0]]))
@@ -186,9 +186,7 @@ PROVIDER_FLAGS = {
 }
 
 
-def stable_random(*args: Any, **kwargs: Any):
-    user_seed = args[0] if len(args) != 0 else None
-    return default_rng(user_seed or 351)
+stable_random = rng_with_fallback(351)
 
 
 def run_doctest(
