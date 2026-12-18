@@ -9,7 +9,7 @@ from .devices import (
     MIMIQDevice,
     QUANTINUUMDevice,
 )
-from .job import Job, JobStatus, JobType
+from .job import ExecutionMode, Job, JobStatus, JobType
 from .result import BatchResult, Result, Sample, StateVector
 from .runner import adjust_measure, run, submit
 from .simulated_devices import IBMSimulatedDevice

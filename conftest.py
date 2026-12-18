@@ -1,9 +1,14 @@
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from numpy.random import default_rng, randint
+from numpy.random import randint
 
 from tests._aer_seed import configure_aer_seed
+from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._numpy_seed import rng_with_fallback
 
 
 def pytest_addoption(parser: pytest.Parser):
@@ -40,6 +45,11 @@ def pytest_configure(config: Any):
     This hook is called for every plugin and initial conftest
     file after command line options have been parsed.
     """
+    files = ExitStack()
+    config.add_cleanup(files.close)
+    if config.getoption("--long") and config.getoption("--long-costly"):
+        files.enter_context(isolated_mpqp_files())
+
     configure_aer_seed(config)
 
     if (
@@ -58,7 +68,12 @@ def pytest_configure(config: Any):
             providers = []
 
         print("Creating local storage for tests")
-        create_test_local_storage(providers)
+        seed_directory = files.enter_context(
+            TemporaryDirectory(prefix="mpqp-storage-seed-")
+        )
+        database = Path(seed_directory) / "results.db"
+        create_test_local_storage(database, providers)
+        config.stash[STORAGE_SEED] = database
 
 
 @pytest.fixture(autouse=True)
@@ -70,11 +85,7 @@ def mock_random(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
         seed = randint(0, 1024)
     print(f"Using seed {seed}")
 
-    def stable_random(*args: Any, **kwargs: Any):
-        user_seed = args[0] if len(args) != 0 else None
-        return default_rng(user_seed or seed)
-
-    monkeypatch.setattr('numpy.random.default_rng', stable_random)
+    monkeypatch.setattr('numpy.random.default_rng', rng_with_fallback(seed))
 
 
 def pytest_runtest_setup(item: pytest.Function):

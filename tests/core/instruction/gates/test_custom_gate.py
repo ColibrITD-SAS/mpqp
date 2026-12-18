@@ -70,7 +70,9 @@ def exec_random_orthogonal_matrix(circ_size: int, device: AvailableDevice):
     result = run(c, device)
 
     # we reduce the precision because of approximation errors coming from CustomGate usage
-    assert matrix_eq(result.amplitudes, exp_state_vector, 1e-5, 1e-5)
+    assert matrix_eq(
+        result.amplitudes, np.asarray(exp_state_vector, dtype=np.float64), 1e-5, 1e-5
+    )
 
 
 @pytest.mark.provider("qiskit")

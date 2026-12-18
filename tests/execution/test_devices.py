@@ -2,7 +2,16 @@ from unittest.mock import patch
 
 import pytest
 
-from mpqp import CZ, PRX, AWSDevice, QCircuit, Rxx, Ryy, Rzz
+from mpqp import CZ, PRX, QCircuit, Rxx, Ryy, Rzz
+from mpqp.execution.devices import (
+    ATOSDevice,
+    AvailableDevice,
+    AWSDevice,
+    GOOGLEDevice,
+    IBMDevice,
+    MIMIQDevice,
+    QUANTINUUMDevice,
+)
 
 # TODO: test methods
 
@@ -61,3 +70,24 @@ def test_iqm_translation_preserves_supported_rotation_gates():
         "ZZ",
         "PRx",
     ]
+
+
+@pytest.mark.parametrize(
+    'device, observable, noisy',
+    [
+        (IBMDevice.AER_SIMULATOR, True, True),
+        (GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, True, True),
+        (AWSDevice.BRAKET_LOCAL_SIMULATOR, True, True),
+        (ATOSDevice.MYQLM_PYLINALG, True, False),
+        (QUANTINUUMDevice.TKET_QULACS_SIMULATOR, True, False),
+        (MIMIQDevice.LOCAL_STATEVECTOR, False, False),
+    ],
+)
+def test_local_simulator_capabilities(
+    device: AvailableDevice, observable: bool, noisy: bool
+):
+    assert not device.is_remote()
+    assert device.supports_state_vector()
+    assert device.supports_samples()
+    assert device.supports_observable() == observable
+    assert device.is_noisy_simulator() == noisy

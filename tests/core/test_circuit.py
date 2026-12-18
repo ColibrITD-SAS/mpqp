@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import random
+import sys
 from copy import deepcopy
 from numbers import Complex
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
@@ -986,6 +988,113 @@ def test_transpiled_for_device_reuses_template_for_multiple_values():
         )
         assert circuit.transpiled_circuit[device] is template
         assert len(template.parameters) == 1
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR_STATEVECTOR, marks=pytest.mark.provider("qiskit")
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+    ],
+)
+@pytest.mark.parametrize("cache_state", ["empty", "symbolic", "bound"])
+@pytest.mark.parametrize("string_key", [False, True])
+def test_transpiled_values_preserve_cache_and_symbolic_template(
+    device: AvailableDevice, cache_state: str, string_key: bool
+):
+    parameter = symbols("parameter", real=True)
+    circuit = QCircuit([Ry(2 * parameter, 0)])
+    if cache_state != "empty":
+        circuit.transpiled_for_device(device)
+    if cache_state == "bound":
+        circuit.bind_parameters(device, {parameter: np.pi / 4})
+    cached = circuit.transpiled_circuit.get(device)
+
+    for angle, expected in [(0.0, 0.0), (np.pi / 2, 1.0), (0.0, 0.0)]:
+        bound = circuit.transpiled_for_device(
+            device, values={str(parameter) if string_key else parameter: angle}
+        )
+        if cached is None:
+            cached = circuit.transpiled_circuit[device]
+        assert circuit.transpiled_circuit[device] is cached
+        assert circuit.transpiled_for_device(device, values=None) is cached
+        assert bound is not cached
+        if isinstance(bound, QiskitCircuit):
+            from qiskit.quantum_info import Statevector
+
+            probability = Statevector(bound).probabilities()[1]
+            assert isinstance(cached, QiskitCircuit)
+            if cache_state == "bound":
+                assert Statevector(cached).probabilities()[1] == pytest.approx(0.5)
+            else:
+                assert len(cached.parameters) == 1
+        else:
+            from braket.circuits import Circuit
+
+            assert isinstance(bound, Circuit)
+            assert isinstance(cached, Circuit)
+            probability = abs(bound.to_unitary()[1, 0]) ** 2
+            if cache_state == "bound":
+                assert abs(cached.to_unitary()[1, 0]) ** 2 == pytest.approx(0.5)
+            else:
+                assert len(cached.parameters) == 1
+        assert probability == pytest.approx(expected)
+        assert circuit.variables() == {parameter}
+
+    circuit.add(X(0))
+    updated = circuit.transpiled_for_device(device, values={parameter: 0.0})
+    if isinstance(updated, QiskitCircuit):
+        from qiskit.quantum_info import Statevector
+
+        assert Statevector(updated).probabilities()[1] == pytest.approx(1.0)
+    else:
+        from braket.circuits import Circuit
+
+        assert isinstance(updated, Circuit)
+        assert abs(updated.to_unitary()[1, 0]) ** 2 == pytest.approx(1.0)
+
+
+@pytest.mark.provider("qiskit")
+def test_transpiled_empty_values_use_original_template():
+    circuit = QCircuit([Ry(theta, 0)])
+    device = IBMDevice.AER_SIMULATOR_STATEVECTOR
+    circuit.bind_parameters(device, {theta: 0.5})
+    cached = circuit.transpiled_for_device(device)
+    explicit = circuit.transpiled_for_device(device, values={})
+    assert isinstance(explicit, QiskitCircuit)
+    assert len(explicit.parameters) == 1
+    assert circuit.transpiled_for_device(device, values=None) is cached
+
+
+@pytest.mark.provider("qiskit")
+def test_transpiled_expression_values_keep_selected_backend(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import Mock
+
+    from qiskit.providers.fake_provider import GenericBackendV2
+    from qiskit.quantum_info import SparsePauliOp, Statevector
+
+    # Keep real transpilation while forbidding authentication or backend discovery.
+    lookup = Mock(side_effect=AssertionError("Unexpected backend lookup"))
+    monkeypatch.setattr("mpqp.execution.connection.ibm_connection.get_backend", lookup)
+    backend = GenericBackendV2(2, seed=235)
+    circuit = QCircuit([Ry(2 * theta, 0)])
+    prepared = circuit.transpiled_for_device(
+        IBMDevice.IBM_LEAST_BUSY,
+        backend_sim=backend,
+        values={2 * theta: np.pi},
+    )
+    assert isinstance(prepared, QiskitCircuit)
+    assert prepared.num_qubits == 2
+    assert prepared.layout is not None
+    observable = SparsePauliOp("Z").apply_layout(prepared.layout)
+    assert Statevector(prepared).expectation_value(observable) == pytest.approx(-1.0)
+    lookup.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -2387,3 +2496,27 @@ def test_translation_can_omit_measurements(language: Language):
     )
     assert flags
     assert not any(flags)
+
+
+@pytest.mark.provider("qiskit")
+@pytest.mark.skipif(
+    "--long-local" not in sys.argv and "--long" not in sys.argv,
+    reason="LaTeX rendering requires the local document tools",
+)
+def test_display_latex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from PIL import Image
+
+    monkeypatch.chdir(tmp_path)
+    circuit = QCircuit([H(0), CNOT(0, 1), BasisMeasure()])
+    try:
+        image = circuit.display("latex")
+    except Exception:
+        error_log = tmp_path / "latex_error.log"
+        if error_log.is_file():
+            print(error_log.read_text(encoding="utf-8", errors="replace"))
+        raise
+
+    assert isinstance(image, Image.Image)
+    with image:
+        assert image.width > 0
+        assert image.height > 0

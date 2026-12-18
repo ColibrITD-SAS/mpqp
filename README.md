@@ -85,9 +85,9 @@ To get started with MPQP, you can create a quantum circuit with a few gates, and
 run it against the backend of your choice:
 
 ```python
-from mpqp import BasisMeasure, CNOT, IBMDevice, QCircuit, X, run
+from mpqp import CNOT, H, IBMDevice, QCircuit, Rx, Y, run
 
-circuit = QCircuit([H(0), H(1), Rx(0,0), CNOT(1,2), Y(2)])
+circuit = QCircuit([H(0), H(1), Rx(0, 0), CNOT(1, 2), Y(2)])
 print(circuit)
 #      ┌───┐┌───────┐
 # q_0: ┤ H ├┤ Rx(0) ├─────
@@ -96,8 +96,8 @@ print(circuit)
 #      └───┘  ┌─┴─┐  ┌───┐
 # q_2: ───────┤ X ├──┤ Y ├
 #             └───┘  └───┘
-print(run(circuit, IBMDevice.AER_SIMULATOR_STATEVETOR))
-# Result: IBMDevice, AER_SIMULATOR_STATEVETOR
+print(run(circuit, IBMDevice.AER_SIMULATOR_STATEVECTOR))
+# Result: IBMDevice, AER_SIMULATOR_STATEVECTOR
 #   State vector: [0, 0.5j, -0.5j, 0, 0, 0.5j, -0.5j, 0]
 #   Probabilities: [0, 0.25, 0.25, 0, 0, 0.25, 0.25, 0]
 #   Number of qubits: 3
