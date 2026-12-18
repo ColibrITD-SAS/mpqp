@@ -1,5 +1,7 @@
 """Test-only Aer seed sequences, independent of NumPy and test ordering."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import wraps
 from hashlib import sha256
 from importlib.util import find_spec
@@ -21,6 +23,16 @@ class AerSeedPlugin:
         """Start a reproducible stream without using Python's randomized hash."""
         digest = sha256(f"{self.seed}:{scope}".encode("utf-8")).digest()
         self.random = Random(int.from_bytes(digest, "big"))
+
+    @contextmanager
+    def database_setup(self) -> Generator[None, None, None]:
+        """Seed the database independently of which test first requests it."""
+        test_random = self.random
+        self.reset("database-setup")
+        try:
+            yield
+        finally:
+            self.random = test_random
 
     def install(self) -> None:
         """Patch Aer only when its optional SDK is installed."""

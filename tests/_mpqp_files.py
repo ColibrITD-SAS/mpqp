@@ -8,10 +8,6 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import pytest
-
-STORAGE_SEED = pytest.StashKey[Path]()
-
 
 @contextmanager
 def isolated_mpqp_files(database: Path | None = None) -> Generator[Path, None, None]:
