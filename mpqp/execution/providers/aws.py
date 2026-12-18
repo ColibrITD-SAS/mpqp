@@ -294,18 +294,20 @@ def run_pseudo_circuit_binding(
         assert isinstance(cb, CircuitBinding)
         assert isinstance(job.device, AWSDevice)
 
+    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
     translated_circuit = translate_binding_circuits(cb, job.device)
-    translated_measurement = translate_binding_measurements(cb, job.device)
+    translated_measurement = translate_binding_measurements(
+        cb, job.device, executions=resolved
+    )
     device = get_braket_device(job.device, is_noisy=cb.is_noisy)
     results = []
     job_ids: list[str] = []
 
     job.status = JobStatus.RUNNING
-    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
     for c, v, m in resolved:
         transpiled_circuit = translated_circuit[id(c)]
         transpiled_measurement = (
-            translated_measurement[id(m)] if m is not None else None
+            translated_measurement[(id(m), c.nb_qubits)] if m is not None else None
         )
         braket_inputs: Optional[dict[str, float]] = None
         if v is not None:
@@ -1108,7 +1110,6 @@ def submit_job_braket(
     elif job.job_type == JobType.OBSERVABLE:
         if TYPE_CHECKING:
             assert isinstance(job.measure, ExpectationMeasure)
-
         # TODO : [multi-obs] update this to take into account the case when we have list of Observables
         #  and in this case looping over the list of observables is not sufficient, we have to take into account the
         #  grouping and do it manually if job.measure.optimize_measurement is true otherwise do it sequentially
