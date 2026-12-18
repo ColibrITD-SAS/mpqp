@@ -5,10 +5,11 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from numpy.random import default_rng, randint
+from numpy.random import randint
 
 from tests._aer_seed import AerSeedPlugin, configure_aer_seed
 from tests._mpqp_files import isolated_mpqp_files
+from tests._numpy_seed import rng_with_fallback
 
 
 def pytest_addoption(parser: pytest.Parser):
@@ -81,11 +82,7 @@ def mock_random(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
         seed = randint(0, 1024)
     print(f"Using seed {seed}")
 
-    def stable_random(*args: Any, **kwargs: Any):
-        user_seed = args[0] if len(args) != 0 else None
-        return default_rng(user_seed or seed)
-
-    monkeypatch.setattr('numpy.random.default_rng', stable_random)
+    monkeypatch.setattr('numpy.random.default_rng', rng_with_fallback(seed))
 
 
 def pytest_runtest_setup(item: pytest.Function):

@@ -88,6 +88,7 @@ if TYPE_CHECKING:
         AZUREDevice,
         GOOGLEDevice,
         IBMDevice,
+        MIMIQDevice,
         QUANTINUUMDevice,
     )
     from mpqp.execution.job import JobType
@@ -1642,6 +1643,15 @@ class QCircuit:
     @overload
     def to_other_device(
         self,
+        device: MIMIQDevice,
+        skip_pre_measure: bool = False,
+        native_gate_set: bool = False,
+        backend_sim: Optional["BackendV2"] = None,
+    ) -> MimiqCircuit: ...
+
+    @overload
+    def to_other_device(
+        self,
         device: ATOSDevice,
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
@@ -1691,7 +1701,9 @@ class QCircuit:
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
         backend_sim: Optional["BackendV2"] = None,
-    ) -> QuantumCircuit | myQLM_Circuit | braket_Circuit | cirq_Circuit: ...
+    ) -> (
+        QuantumCircuit | myQLM_Circuit | braket_Circuit | cirq_Circuit | MimiqCircuit
+    ): ...
 
     def to_other_device(
         self,
@@ -1699,7 +1711,14 @@ class QCircuit:
         skip_pre_measure: bool = False,
         native_gate_set: bool = False,
         backend_sim: Optional["BackendV2"] = None,
-    ) -> QuantumCircuit | myQLM_Circuit | braket_Circuit | cirq_Circuit | tket_Circuit:
+    ) -> (
+        QuantumCircuit
+        | myQLM_Circuit
+        | braket_Circuit
+        | cirq_Circuit
+        | tket_Circuit
+        | MimiqCircuit
+    ):
         """Transforms this circuit into the corresponding device specified
         in the ``device`` arg.
 
@@ -1757,10 +1776,21 @@ class QCircuit:
             AZUREDevice,
             GOOGLEDevice,
             IBMDevice,
+            MIMIQDevice,
             QUANTINUUMDevice,
         )
         from mpqp.execution.providers.ibm import JobType
         from mpqp.execution.simulated_devices import StaticIBMSimulatedDevice
+
+        if isinstance(device, MIMIQDevice):
+            skip_measurements = not self.measurements or (
+                len(self.measurements) == 1
+                and isinstance(self.measurements[0], BasisMeasure)
+                and self.measurements[0].shots == 0
+            )
+            return self.to_other_language(
+                Language.MIMIQ, skip_pre_measure, skip_measurements
+            )
 
         if isinstance(device, AZUREDevice):
             return self.to_other_device(
