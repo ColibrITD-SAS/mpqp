@@ -127,6 +127,11 @@ _________
 MIMIQ
 ^^^^^
 
+Connection
+__________
+
+.. automodule:: mpqp.execution.connection.mimiq_connection
+
 Execution
 _________
 
