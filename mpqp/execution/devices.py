@@ -710,3 +710,38 @@ class QUANTINUUMDevice(AvailableDevice):
             QUANTINUUMDevice.TKET_AER_STATEVECTOR_SIMULATOR,
             QUANTINUUMDevice.TKET_QULACS_SIMULATOR,
         }
+
+
+class MIMIQDevice(AvailableDevice):
+    """Local MIMIQ statevector simulation through Exaqt.
+
+    Supports noiseless basis sampling and complete statevectors without an
+    account. General observable jobs and MPQP noise models are unsupported.
+    Install ``mpqp[mimiq]`` to use this device.
+    """
+
+    LOCAL_STATEVECTOR = "local-statevector"
+
+    def is_remote(self) -> bool:
+        return self != MIMIQDevice.LOCAL_STATEVECTOR
+
+    def is_gate_based(self) -> bool:
+        return True
+
+    def is_simulator(self) -> bool:
+        return True
+
+    def is_noisy_simulator(self) -> bool:
+        return False
+
+    def supports_samples(self) -> bool:
+        return True
+
+    def supports_state_vector(self) -> bool:
+        return self == MIMIQDevice.LOCAL_STATEVECTOR
+
+    def supports_observable(self) -> bool:
+        return False
+
+    def supports_observable_ideal(self) -> bool:
+        return False

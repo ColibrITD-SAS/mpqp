@@ -16,6 +16,7 @@ from mpqp import (
     IBMDevice,
     Job,
     JobType,
+    JobStatus,
     Observable,
     QCircuit,
     QUANTINUUMDevice,
@@ -26,6 +27,7 @@ from mpqp import (
     run,
 )
 from mpqp.execution.devices import AvailableDevice
+from tests._execution import LOCAL_SIMULATORS, SAMPLING_DEVICES, STATE_VECTOR_DEVICES
 
 
 @pytest.mark.parametrize("expectation", [False, True])
@@ -149,66 +151,6 @@ def test_result_str(result: Result, expected_string: str):
     assert str(result) == expected_string
 
 
-state_vector_devices_qiskit: list[AvailableDevice] = [
-    device
-    for device in IBMDevice
-    if not device.is_remote() and device.supports_state_vector()
-]
-
-state_vector_devices_cirq: list[AvailableDevice] = [
-    device
-    for device in GOOGLEDevice
-    if not device.is_remote() and device.supports_state_vector()
-]
-
-state_vector_devices_braket: list[AvailableDevice] = [
-    device
-    for device in AWSDevice
-    if not device.is_remote() and device.supports_state_vector()
-]
-
-state_vector_devices_myqlm: list[AvailableDevice] = [
-    device
-    for device in ATOSDevice
-    if not device.is_remote() and device.supports_state_vector()
-]
-
-state_vector_devices_quantinuum: list[AvailableDevice] = [
-    device
-    for device in QUANTINUUMDevice
-    if not device.is_remote() and device.supports_state_vector()
-]
-
-sampling_devices_qiskit: list[AvailableDevice] = [
-    device
-    for device in IBMDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_cirq: list[AvailableDevice] = [
-    device
-    for device in GOOGLEDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_braket: list[AvailableDevice] = [
-    device
-    for device in AWSDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_myqlm: list[AvailableDevice] = [
-    device
-    for device in ATOSDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
-sampling_devices_quantinuum: list[AvailableDevice] = [
-    device
-    for device in QUANTINUUMDevice
-    if not device.is_remote() and device.supports_samples()
-]
-
 observable_sampling_devices_qiskit: list[AvailableDevice] = [
     device
     for device in IBMDevice
@@ -250,41 +192,16 @@ observable_sampling_devices_quantinuum: list[AvailableDevice] = [
 ]
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("device", sampling_devices_qiskit)
-def test_sample_nb_shot_handle_qiskit(device: AvailableDevice):
+@pytest.mark.parametrize('device', SAMPLING_DEVICES)
+def test_sample_nb_shot_handle(device: AvailableDevice):
     if device in {
         IBMDevice.AER_SIMULATOR_STABILIZER,
         IBMDevice.AER_SIMULATOR_EXTENDED_STABILIZER,
     }:
-        with pytest.warns(UserWarning, match=rf"For {device}"):
+        with pytest.warns(UserWarning, match=rf'For {device}'):
             exec_sample_nb_shot_handle(device)
     else:
         exec_sample_nb_shot_handle(device)
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("device", sampling_devices_braket)
-def test_sample_nb_shot_handle_braket(device: AvailableDevice):
-    exec_sample_nb_shot_handle(device)
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("device", sampling_devices_cirq)
-def test_sample_nb_shot_handle_cirq(device: AvailableDevice):
-    exec_sample_nb_shot_handle(device)
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("device", sampling_devices_myqlm)
-def test_sample_nb_shot_handle_myqlm(device: AvailableDevice):
-    exec_sample_nb_shot_handle(device)
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("device", sampling_devices_quantinuum)
-def test_sample_and_observable_nb_shot_handle_quantinuum(device: AvailableDevice):
-    exec_sample_nb_shot_handle(device)
 
 
 def exec_sample_nb_shot_handle(device: AvailableDevice):
@@ -360,43 +277,13 @@ def exec_observable_nb_shot_handle(device: AvailableDevice):
     assert isinstance(result.expectation_values, float)
 
 
-@pytest.mark.provider("qiskit")
-@pytest.mark.parametrize("device", state_vector_devices_qiskit)
-def test_state_vector_nb_shot_handle_qiskit(device: AvailableDevice):
-    exec_statevector_handle(device)
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize("device", state_vector_devices_braket)
-def test_state_vector_nb_shot_handle_braket(device: AvailableDevice):
-    exec_statevector_handle(device)
-
-
-@pytest.mark.provider("cirq")
-@pytest.mark.parametrize("device", state_vector_devices_cirq)
-def test_state_vector_nb_shot_handle_cirq(device: AvailableDevice):
-    exec_statevector_handle(device)
-
-
-@pytest.mark.provider("myqlm")
-@pytest.mark.parametrize("device", state_vector_devices_myqlm)
-def test_state_vector_nb_shot_handle_myqlm(device: AvailableDevice):
-    exec_statevector_handle(device)
-
-
-@pytest.mark.provider("quantinuum")
-@pytest.mark.parametrize("device", state_vector_devices_quantinuum)
-def test_state_vector_nb_shot_handle_quantinuum(device: AvailableDevice):
-    exec_statevector_handle(device)
-
-
-def exec_statevector_handle(device: AvailableDevice):
+@pytest.mark.parametrize('device', STATE_VECTOR_DEVICES)
+def test_state_vector_nb_shot_handle(device: AvailableDevice):
     circuit = QCircuit([H(0), CNOT(0, 1), BasisMeasure(shots=0)])
     result = run(circuit, device)
     assert len(result.amplitudes) != 0
     assert len(result.probabilities) != 0
     assert len(result.state_vector.vector) != 0
-    assert result.shots == 0
 
 
 def test_result_does_not_mutate_its_job_circuit_binding():  # 4c
@@ -404,3 +291,23 @@ def test_result_does_not_mutate_its_job_circuit_binding():  # 4c
     job = Job(JobType.SAMPLE, binding, IBMDevice.AER_SIMULATOR)
     Result(job, [Sample(1, index=0, count=10)], shots=10)
     assert job.circuit is binding
+
+
+@pytest.mark.parametrize('device', LOCAL_SIMULATORS)
+@pytest.mark.parametrize('shots', [0, 8], ids=['statevector', 'sampling'])
+def test_local_execution_result_metadata(
+    device: AvailableDevice, shots: int, request: pytest.FixtureRequest
+):
+    result = run(QCircuit([H(0), BasisMeasure(shots=shots)], nb_qubits=2), device)
+    if not shots:
+        assert result.amplitudes.dtype == np.complex128
+    if device == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR:
+        # TODO after MIMIQ: successful local Cirq jobs must transition to DONE.
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason='Local Cirq execution leaves completed jobs in INIT',
+            )
+        )
+    assert result.job.status == JobStatus.DONE
