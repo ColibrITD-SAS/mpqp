@@ -1,5 +1,6 @@
 import numpy as np
 import numpy.typing as npt
+from math import cos, sin
 import pytest
 from sympy import Symbol
 
@@ -527,7 +528,7 @@ def test_pauli_grouping_sweep_preserves_embedded_weighted_expectations():
                 mode=BindingMode.PRODUCT,
                 shots=500,
             ),
-            [0.3, -0.54],
+            [sin(1) - cos(1), -cos(1)],
         ),
         (
             CircuitBinding(
@@ -546,10 +547,11 @@ def test_pauli_grouping_sweep_preserves_embedded_weighted_expectations():
                 mode=BindingMode.ZIP,
                 shots=500,
             ),
-            [1.3, 0],
+            [sin(1) + cos(1), 0],
         ),
     ],
 )
+@pytest.mark.provider("braket")
 def test_run_multiple_monomials_obs(c: CircuitBinding, value: list[float]):
     from mpqp.execution.runner import run
 

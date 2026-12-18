@@ -66,17 +66,18 @@ class CustomControlledGate(ControlledGate):
 
         l = 2 ** len(self.targets)
         m = np.identity(2 ** (len(self.controls) + len(self.targets)), dtype=complex)
-        m[-l:, -l:] = self.non_controlled_gate.to_matrix()
+        m[-l:, -l:] = self.non_controlled_gate.to_canonical_matrix()
         return m
 
     def inverse(self) -> "CustomControlledGate":
         return CustomControlledGate(self.controls, self.non_controlled_gate.inverse())
 
     def to_custom_gate(self) -> CustomGate:
-        "Returns the CustomGate equivalent of this gate."
-        targets = sorted(self.targets + self.controls)
+        """Return an equivalent custom gate with controls before targets.
 
-        return CustomGate(self.to_matrix(), targets)
+        The matrix covers the gate's own qubits in their declared order.
+        """
+        return CustomGate(self.to_canonical_matrix(), self.controls + self.targets)
 
     def to_other_language(
         self,
@@ -84,6 +85,9 @@ class CustomControlledGate(ControlledGate):
         qiskit_parameters: Optional[set["Parameter"]] = None,
         printing: bool = False,
     ) -> Any:
+        if language == Language.MIMIQ:
+            return super().to_other_language(language, qiskit_parameters)
+
         if isinstance(self.non_controlled_gate, CustomGate):
             if language == Language.QISKIT and printing:
                 from qiskit.circuit import Gate as QiskitGate

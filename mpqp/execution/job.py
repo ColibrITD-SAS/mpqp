@@ -13,7 +13,7 @@ would in principle never need to instantiate one yourself.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from aenum import Enum, NoAlias, auto
 
@@ -23,11 +23,11 @@ from mpqp.tools.generics import MessageEnum
 # is a class (probably because Enum does weird things to the Enum class)
 if TYPE_CHECKING:
     from enum import Enum
-    from sympy import Expr
-    from numbers import Complex
-    from ..core.circuit import QCircuit
-    from ..core.binding import CircuitBinding
 
+    from mpqp.core.binding import BindingExecution, CircuitBinding
+    from mpqp.core.circuit import QCircuit
+
+from mpqp.core._types import BindingParameters
 from mpqp.core.instruction.measurement import BasisMeasure, ExpectationMeasure, Measure
 
 from ..tools.errors import IBMRemoteExecutionError, QLMRemoteExecutionError
@@ -80,6 +80,19 @@ class JobType(Enum):
     retrieve the expectation value in an optimal manner."""
 
 
+class ExecutionMode(Enum):
+    """Execution mode for remote backends.
+    It controls how jobs are submitted (single job, batch and session).
+    """
+
+    JOB = "JOB"
+    BATCH = "BATCH"
+    SESSION = "SESSION"
+
+    def __str__(self):
+        return self.value
+
+
 class Job:
     """Representation of a job, an object regrouping all the information about
     the submission of a computation/measure of a quantum circuit on a
@@ -97,6 +110,11 @@ class Job:
         device: Device (simulator, quantum computer) on which we want to execute
             the job.
         measure: Object representing the measure to perform.
+        mode: Execution mode, defaulting to JOB. SESSION requires a remote IBM backend.
+
+    Raises:
+        TypeError: If mode is not an ExecutionMode.
+        ValueError: If SESSION is requested for an unsupported device.
 
     Examples:
         >>> circuit = QCircuit(3)
@@ -115,13 +133,16 @@ class Job:
     #  multi-measure job, or if we need several jobs. For the moment, a Job can
     #  handle only one measurement
 
+    _binding_executions: Optional[list[BindingExecution]] = None
+
     def __init__(
         self,
         job_type: JobType,
         circuit: QCircuit | CircuitBinding,
         device: AvailableDevice,
         measurement: Optional[Measure] = None,
-        values: Optional[dict[Expr | str, Complex | float]] = None,
+        values: Optional[BindingParameters] = None,
+        mode: ExecutionMode = ExecutionMode.JOB,
     ):
         self._status = JobStatus.INIT
 
@@ -131,12 +152,20 @@ class Job:
         """See parameter description."""
         self.device = device
         """See parameter description."""
-        self.id: Optional[str] = None
-        """Contains the id of the remote job, used to retrieve the result from 
-        the remote provider.  ``None`` if the job is local. It can take a little
-        while before it is set to the right value (For instance, a job
-        submission can require handshake protocols to conclude before
+        self.mode = self.validate_mode(mode, device)
+        """See parameter description."""
+        self.id: Optional[str | list[str]] = None
+        """Contains the job id or ids assigned by the execution provider. It can
+        take a little while before it is set to the right value (for instance,
+        a job submission can require handshake protocols to conclude before
         attributing an id to the job)."""
+        self.values: Optional[BindingParameters] = None
+        """Parameter bindings for circuits containing symbolic variables.
+
+        For local execution, parameters are typically substituted directly into the
+        circuit prior to execution. For remote execution, these bindings are stored in the
+        ``Job`` so the provider can bind them on the transpiled circuit without
+        re-transpiling the circuit each time."""
         self.status_message: Optional[str] = None
         """Optional message associated with the current job status, especially
         for execution errors."""
@@ -146,6 +175,27 @@ class Job:
 
         self.values = values
         """Store parameters in case the original circuit was parametrized."""
+
+    @staticmethod
+    def validate_mode(mode: ExecutionMode, device: AvailableDevice) -> ExecutionMode:
+        """Reject invalid modes and unsupported SESSION devices."""
+        if type(mode) is not ExecutionMode:
+            raise TypeError("mode must be an ExecutionMode.")
+        if mode == ExecutionMode.SESSION and (
+            not isinstance(device, IBMDevice) or not device.is_remote()
+        ):
+            raise ValueError("SESSION mode requires a remote IBM backend.")
+        return mode
+
+    def _get_binding_executions(self) -> list[BindingExecution]:
+        """Use the plan prepared for this run, or resolve a directly supplied job."""
+        from mpqp.core.binding import CircuitBinding
+
+        if not isinstance(self.circuit, CircuitBinding):
+            raise TypeError("Binding executions require a CircuitBinding job.")
+        if self._binding_executions is not None:
+            return self._binding_executions
+        return self.circuit.unroll()
 
     @property
     def measure(self) -> Optional[Measure]:
@@ -172,22 +222,45 @@ class Job:
             # in the remote case, we need to check the current status of the job.
             # in the local case, it is updated automatically after each step
             if self.device.is_remote():
-                if TYPE_CHECKING:
-                    assert isinstance(self.id, str)
-                if isinstance(self.device, ATOSDevice):
-                    self._status = get_qlm_job_status(self.id)
-                elif isinstance(self.device, IBMDevice):
-                    self._status = get_ibm_job_status(self.id)
-                elif isinstance(self.device, AWSDevice):
-                    self._status = get_aws_job_status(self.id)
-                elif isinstance(self.device, AZUREDevice):
-                    self._status = get_azure_job_status(self.id)
-                elif isinstance(self.device, QUANTINUUMDevice):
-                    self._status = get_quantinuum_job_status(self.id)
+                if self.id is None:
+                    return self._status
+
+                job_ids = self.id if isinstance(self.id, list) else [self.id]
+                if len(job_ids) == 0:
+                    return self._status
+
+                statuses: list[JobStatus] = []
+                for job_id in job_ids:
+                    if TYPE_CHECKING:
+                        assert isinstance(job_id, str)
+                    status_getter: dict[
+                        type[AvailableDevice], Callable[[str], JobStatus]
+                    ] = {
+                        ATOSDevice: get_qlm_job_status,
+                        IBMDevice: get_ibm_job_status,
+                        AWSDevice: get_aws_job_status,
+                        AZUREDevice: get_azure_job_status,
+                        QUANTINUUMDevice: get_quantinuum_job_status,
+                    }
+                    if type(self.device) in status_getter:
+                        statuses.append(status_getter[type(self.device)](job_id))
+                    else:
+                        raise NotImplementedError(
+                            f"Cannot update job status for the device {self.device} yet"
+                        )
+
+                if all(status == JobStatus.DONE for status in statuses):
+                    self._status = JobStatus.DONE
+                elif JobStatus.ERROR in statuses:
+                    self._status = JobStatus.ERROR
+                elif JobStatus.CANCELLED in statuses:
+                    self._status = JobStatus.CANCELLED
+                elif JobStatus.RUNNING in statuses:
+                    self._status = JobStatus.RUNNING
+                elif JobStatus.QUEUED in statuses:
+                    self._status = JobStatus.QUEUED
                 else:
-                    raise NotImplementedError(
-                        f"Cannot update job status for the device {self.device} yet"
-                    )
+                    self._status = JobStatus.INIT
         return self._status
 
     @status.setter
@@ -195,7 +268,10 @@ class Job:
         self._status = job_status
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}({self.job_type}, {repr(self.circuit)}, {self.device})"
+        return (
+            f"{type(self).__name__}({self.job_type}, {self.circuit!r}, "
+            f"{self.device}, mode=ExecutionMode.{self.mode.name})"
+        )
 
     def __eq__(self, other):  # pyright: ignore[reportMissingParameterType]
         if not isinstance(other, Job):
@@ -212,6 +288,7 @@ class Job:
             "job_type": self.job_type,
             "circuit": self.circuit,
             "device": self.device,
+            "mode": self.mode,
             "measure": self.measure,
             "id": self.id,
             "status": self.status,
@@ -227,22 +304,22 @@ class Job:
         Example:
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
-            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
-            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB)
 
         """
         from mpqp.local_storage.load import get_all_jobs
@@ -260,7 +337,7 @@ class Job:
 
         Example:
             >>> Job.load_by_local_id(1) # doctest: +ELLIPSIS
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
         """
         from mpqp.local_storage.load import get_jobs_with_id
 
@@ -272,9 +349,9 @@ class Job:
         Uses :func:`~mpqp.local_storage.load.get_jobs_with_job`.
 
         Example:
-            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2, label="circuit 1"), IBMDevice.AER_SIMULATOR)
+            >>> job = Job(JobType.STATE_VECTOR, QCircuit([], nb_qubits=2), IBMDevice.AER_SIMULATOR)
             >>> print(job.load_similar()) # doctest: +ELLIPSIS
-            [Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR)]
+            [Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)]
         """
         from mpqp.local_storage.load import get_jobs_with_job
 
@@ -300,15 +377,15 @@ class Job:
         Example:
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
             ...
             >>> Job.delete_by_local_id(1)
             >>> for job in Job.load_all(): # doctest: +ELLIPSIS
             ...     print(job)
-            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR)
-            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR)
+            Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB)
+            Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB)
             ...
 
         """

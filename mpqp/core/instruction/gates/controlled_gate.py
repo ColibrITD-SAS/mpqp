@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from abc import ABC
-from functools import reduce
-from typing import Optional, Union, cast
+from typing import TYPE_CHECKING, Optional, Union, cast
 
+from mpqp.core.languages import Language
 from mpqp.tools.generics import Matrix
+
+if TYPE_CHECKING:
+    from qiskit._accelerate.circuit import Parameter
 
 from .gate import Gate
 
@@ -49,12 +52,26 @@ class ControlledGate(Gate, ABC):
 
         Gate.__init__(self, targets, label)
 
+    def to_other_language(
+        self,
+        language: Language = Language.QISKIT,
+        qiskit_parameters: Optional[set["Parameter"]] = None,
+    ):
+        """Translate the underlying gate and retain its controls."""
+        if language == Language.MIMIQ:
+            from mimiqcircuits import Control
+            from mimiqcircuits import Gate as MimiqGate
+
+            operation = self.non_controlled_gate.to_other_language(language)
+            if not isinstance(operation, MimiqGate):
+                raise TypeError('Expected the controlled operation to be a MIMIQ gate.')
+            return Control(len(self.controls), operation)
+        return super().to_other_language(language, qiskit_parameters)
+
     def to_matrix(self, desired_gate_size: int = 0) -> Matrix:
         import numpy as np
 
         if len(self.controls) != 1 or len(self.targets) != 1:
-            from mpqp.core.instruction.gates.native_gates import SWAP
-
             controls, targets = self.controls, self.targets
             min_qubit, max_qubit = min(self.connections()), max(self.connections())
 
@@ -73,18 +90,16 @@ class ControlledGate(Gate, ABC):
                 np.eye(2 ** (desired_gate_size - self.nb_qubits)),
             )
 
-            permutations = set(
-                tuple(sorted(idx))
-                for idx in enumerate(controls + targets)
-                if idx[0] != idx[1] and not set(idx).issubset(controls)
-            )
-
-            swaps = [
-                SWAP(canonical_index, actual_index).to_matrix(desired_gate_size)
-                for canonical_index, actual_index in permutations
+            # Canonical axes are controls, targets, then untouched qubits.
+            # Reorder both row and column axes together; swap sets cannot
+            # represent general permutation cycles.
+            active = controls + targets
+            wire_order = active + [
+                qubit for qubit in range(desired_gate_size) if qubit not in active
             ]
-
-            return reduce(np.dot, swaps[::-1] + [canonical_matrix] + swaps)
+            return self._matrix_in_qubit_order(
+                cast(Matrix, canonical_matrix), wire_order
+            )
 
         control, target = self.controls[0], self.targets[0]
 

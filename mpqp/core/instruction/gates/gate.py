@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from functools import reduce
-from typing import Optional
+from typing import Optional, cast
 from warnings import warn
 
 import numpy as np
@@ -73,8 +72,6 @@ class Gate(Instruction, ABC):
              [0, 0, 0, 0, 0, 1, 0, 0]]
 
         """
-        from .native_gates import SWAP
-
         first_connection = min(self.connections())
         last_connection = max(self.connections())
         connections_offset = 0
@@ -83,8 +80,9 @@ class Gate(Instruction, ABC):
             desired_gate_size = last_connection - first_connection + 1
             connections_offset = first_connection
 
-        if connections_offset + desired_gate_size < last_connection:
-            raise ValueError(f"`desired_gate_size` must be at least {last_connection}")
+        if connections_offset + desired_gate_size <= last_connection:
+            minimum_size = last_connection - connections_offset + 1
+            raise ValueError(f"`desired_gate_size` must be at least {minimum_size}")
 
         preceding_eyes = np.eye(2 ** (first_connection - connections_offset))
         following_eyes = np.eye(
@@ -99,20 +97,31 @@ class Gate(Instruction, ABC):
             preceding_eyes, np.kron(self.to_canonical_matrix(), following_eyes)
         )
 
-        permutations = set(
-            tuple(sorted((origin + first_connection, destination)))
-            for (origin, destination) in enumerate(self.targets)
-            if origin + first_connection != destination
+        targets = [target - connections_offset for target in self.targets]
+        prefix = list(range(first_connection - connections_offset))
+        wire_order = (
+            prefix
+            + targets
+            + [
+                qubit
+                for qubit in range(
+                    first_connection - connections_offset, desired_gate_size
+                )
+                if qubit not in targets
+            ]
         )
+        return self._matrix_in_qubit_order(cast(Matrix, result), wire_order)
 
-        swaps = [
-            SWAP(o_index - connections_offset, d_index - connections_offset).to_matrix(
-                desired_gate_size
-            )
-            for o_index, d_index in permutations
-        ]
-
-        return reduce(np.dot, swaps[::-1] + [result] + swaps)
+    @staticmethod
+    def _matrix_in_qubit_order(matrix: Matrix, wire_order: list[int]) -> Matrix:
+        """Permute row and column tensor axes into physical qubit order."""
+        width = len(wire_order)
+        row_axes = [wire_order.index(qubit) for qubit in range(width)]
+        axes = row_axes + [axis + width for axis in row_axes]
+        return cast(
+            Matrix,
+            matrix.reshape((2,) * (2 * width)).transpose(axes).reshape(matrix.shape),
+        )
 
     @abstractmethod
     def to_canonical_matrix(self) -> Matrix:
@@ -200,6 +209,9 @@ class Gate(Instruction, ABC):
         """
         result = {}
         for attr_name in dir(self):
+            # SDK constructors are not serialized; avoid loading the optional SDK.
+            if attr_name == 'mimiq_gate':
+                continue
             if attr_name == "cirq_gate":
                 try:
                     import cirq  # pyright: ignore[reportUnusedImport]

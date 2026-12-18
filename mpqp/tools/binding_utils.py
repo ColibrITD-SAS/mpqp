@@ -25,10 +25,10 @@ associate the translations with individual parameter sets and measurements.
 
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
+from mpqp.core._types import BindingParameters
 from mpqp.core.binding import (
     BindingExecution,
     BindingOptions,
-    BindingParameters,
     CircuitBinding,
 )
 from mpqp.core.circuit import QCircuit
@@ -65,13 +65,15 @@ def __translate_binding_circuits(
 
             else:
                 if isinstance(device, AWSDevice):
-                    result.update(
-                        {
-                            id(circuit): (circuit + QCircuit(noises)).to_other_device(
-                                device
-                            )
-                        }
-                    )
+                    if noises:
+                        translated_circuit = (
+                            circuit + QCircuit(noises)
+                        ).to_other_device(device)
+                    else:
+                        translated_circuit = circuit._transpilation_template_for_device(  # pyright: ignore[reportPrivateUsage]
+                            device
+                        )
+                    result.update({id(circuit): translated_circuit})
                 elif isinstance(device, IBMDevice):
                     if cb.is_noisy:
                         from mpqp.execution.providers.ibm import (
@@ -93,10 +95,18 @@ def __translate_binding_circuits(
                             backend_sim=backend_sim,
                         )
                     else:
-                        translated_circuit = circuit.to_other_device(
-                            device,
-                            skip_pre_measure=skip_pre_measure,
-                            backend_sim=backend_sim,
+                        circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]
+                        if device not in circuit.transpiled_circuit:
+                            circuit.transpiled_circuit[device] = (
+                                circuit.to_other_device(
+                                    device,
+                                    skip_pre_measure=skip_pre_measure,
+                                    backend_sim=backend_sim,
+                                )
+                            )
+                            circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]
+                        translated_circuit = circuit._transpilation_templates.get(  # pyright: ignore[reportPrivateUsage]
+                            device, circuit.transpiled_circuit[device]
                         )
                     result.update({id(circuit): translated_circuit})
                 else:
@@ -162,9 +172,14 @@ def merge_values(
     """Merge child and parent values, giving precedence to the parent."""
     if child_parameters is None and parent_parameters is None:
         return None
-    combined_parameters = dict(child_parameters) if child_parameters is not None else {}
+    combined_parameters = (
+        {key: value for key, value in child_parameters.items()}
+        if child_parameters is not None
+        else {}
+    )
     if parent_parameters is not None:
-        combined_parameters.update(parent_parameters)
+        for key, value in parent_parameters.items():
+            combined_parameters[key] = value
     return combined_parameters
 
 
@@ -206,8 +221,12 @@ def combine_zipped_options(
         if TYPE_CHECKING:
             assert parent_parameters is not None
             assert child_parameters is not None
-        parent_execution_parameters = parent_parameters.copy()
-        child_execution_parameters = child_parameters.copy()
+        parent_execution_parameters = {
+            key: value for key, value in parent_parameters.items()
+        }
+        child_execution_parameters = {
+            key: value for key, value in child_parameters.items()
+        }
     else:
         parent_execution_parameters = child_execution_parameters = merge_values(
             child_parameters, parent_parameters
@@ -235,18 +254,18 @@ def combine_zipped_options(
 
 def parameter_set_key(
     parameter_set: Optional[BindingParameters],
-) -> Optional[tuple[tuple[str, str]]]:
+) -> Optional[tuple[tuple[str, str], ...]]:
     """Build a stable, hashable key for a parameter mapping."""
     if parameter_set is None:
         return None
     return tuple(
         sorted((str(key), repr(value)) for key, value in parameter_set.items())
-    )  # pyright: ignore[reportReturnType]
+    )
 
 
 def execution_key(
     execution: BindingExecution,
-) -> tuple[int, Optional[tuple[tuple[str, str]]], int]:
+) -> tuple[int, Optional[tuple[tuple[str, str], ...]], int]:
     """Build an identity key used to remove duplicate executions."""
     circuit, parameters, measurement = execution
     return id(circuit), parameter_set_key(parameters), id(measurement)
@@ -257,21 +276,40 @@ def product_values(
     parent_values: list[Optional[BindingParameters]],
 ) -> list[Optional[BindingParameters]]:
     """Resolve and deduplicate parameter sets for PRODUCT mode."""
+    return list(product_value_options(child_parameters, parent_values).values())
+
+
+def product_value_options(
+    child_parameters: Optional[BindingParameters],
+    parent_values: list[Optional[BindingParameters]],
+) -> dict[Optional[tuple[tuple[str, str], ...]], Optional[BindingParameters]]:
+    """Resolve PRODUCT parameters while retaining their deduplication keys.
+
+    Args:
+        child_parameters: Parameters inherited from the child execution.
+        parent_values: Parameter alternatives supplied by the parent binding.
+
+    Returns:
+        Canonical keys paired with shallow copies of the resolved mappings.
+        An unspecified mapping remains ``None``.
+    """
     unique_values: dict[
-        Optional[tuple[tuple[str, str]]], Optional[BindingParameters]
+        Optional[tuple[tuple[str, str], ...]], Optional[BindingParameters]
     ] = {}
     keep_child_parameters = False
 
     for parent_parameters in parent_values:
         if child_parameters is None:
             parameter_set = (
-                parent_parameters.copy() if parent_parameters is not None else None
+                {key: value for key, value in parent_parameters.items()}
+                if parent_parameters is not None
+                else None
             )
         elif parent_parameters is None:
             keep_child_parameters = True
             continue
         elif bind_same_parameters(child_parameters, parent_parameters):
-            parameter_set = parent_parameters.copy()
+            parameter_set = {key: value for key, value in parent_parameters.items()}
             keep_child_parameters = True
         else:
             parameter_set = merge_values(child_parameters, parent_parameters)
@@ -281,10 +319,10 @@ def product_values(
     if keep_child_parameters:
         if TYPE_CHECKING:
             assert child_parameters is not None
-        child_parameters = child_parameters.copy()
+        child_parameters = {key: value for key, value in child_parameters.items()}
         unique_values.setdefault(parameter_set_key(child_parameters), child_parameters)
 
-    return list(unique_values.values())
+    return unique_values
 
 
 def product_measurements(

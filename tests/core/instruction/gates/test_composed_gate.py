@@ -9,7 +9,15 @@ from mpqp.core.instruction.gates.gate_decomposition import (
 from mpqp.core.languages import Language
 from mpqp.gates import *
 from mpqp.tools.errors import UnsupportedGateError
+from mpqp.tools.generics import classproperty
 from mpqp.tools.maths import matrix_eq
+from tests._translation import (
+    NATIVE_LANGUAGES,
+    assert_gate_translation,
+    assert_mimiq_gate_matrix,
+    reference_unitary,
+    translated_unitary,
+)
 
 COMPOSED_GATES = [
     Rxx(np.pi / 2, 0, 1),
@@ -173,6 +181,37 @@ def test_composedgate_translation_decomposition(gate: Gate, language: Language):
     assert matrix_eq(c_re.to_matrix(), c.to_matrix(), 1e-5, 1e-5)
 
 
+@pytest.mark.provider("cirq")
+@pytest.mark.parametrize("gate_type", [Rxx, Ryy, Rzz])
+@pytest.mark.parametrize(
+    "angle, global_shift", [(np.pi / 2, -0.5), (0.37, -0.5), (-0.6, 0.25)]
+)
+def test_cirq_rotation_import_preserves_phase(
+    gate_type: type[Rxx] | type[Ryy] | type[Rzz],
+    angle: float,
+    global_shift: float,
+):
+    import cirq
+
+    qubits = cirq.LineQubit.range(3)
+    source = cirq.Circuit(
+        cirq.H(qubits[0]),
+        cirq.MatrixGate(cirq.unitary(cirq.S))(qubits[1]),
+        gate_type.cirq_gate(exponent=angle / np.pi, global_shift=global_shift)(
+            qubits[2], qubits[0]
+        ),
+        cirq.global_phase_operation(np.exp(0.23j)),
+        cirq.CNOT(qubits[1], qubits[2]),
+    )
+    original = source.copy()
+
+    restored = QCircuit().from_other_language(source)
+
+    assert matrix_eq(restored.to_matrix(), source.unitary(qubit_order=qubits))
+    assert gate_type(angle, 2, 0) in restored.instructions
+    assert source == original
+
+
 @pytest.mark.parametrize(
     "gate",
     COMPOSED_GATES,
@@ -208,3 +247,44 @@ def test_composedgates_error(gate: Gate):
         match=r"Rxx cannot be represented.*Missing gates: CNOT",
     ):
         resolve_composed_gate(gate, {Rx})
+
+
+FORWARD_TRANSLATION_GATES = [
+    PRX(0.3, -0.5, 2),
+    Rxx(0.3, 2, 0),
+    Ryy(0.7, 0, 2),
+    Rzz(-0.6, 2, 1),
+]
+
+
+@pytest.mark.parametrize('language', NATIVE_LANGUAGES)
+@pytest.mark.parametrize('gate', FORWARD_TRANSLATION_GATES)
+def test_composed_gate_forward_translation(gate: Gate, language: Language):
+    assert_gate_translation(gate, language)
+
+
+@pytest.mark.provider('mimiq')
+@pytest.mark.parametrize('gate', FORWARD_TRANSLATION_GATES)
+def test_mimiq_composed_gate_direct_conversion(gate: Gate):
+    assert_mimiq_gate_matrix(gate)
+
+
+@pytest.mark.provider('mimiq')
+def test_composed_gate_without_native_equivalence_is_decomposed():
+    import mimiqcircuits as mc
+    from mimiqcircuits import Gate as MimiqGate
+
+    class DecomposedXX(Rxx):
+        @classproperty
+        def mimiq_gate(cls) -> type[MimiqGate]:
+            raise NotImplementedError
+
+    gate = DecomposedXX(0.37, 2, 0)
+    circuit = QCircuit([gate])
+    translated = circuit.to_other_language(Language.MIMIQ)
+    assert not any(isinstance(item.operation, mc.GateRXX) for item in translated)
+    np.testing.assert_allclose(
+        translated_unitary(circuit, Language.MIMIQ),
+        reference_unitary(circuit),
+        atol=1e-12,
+    )

@@ -20,7 +20,7 @@ from mpqp.environment.var_cache import (
 )
 
 if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
-    from dataclasses import dataclass
+    from dataclasses import dataclass, field
     from typing import (
         TYPE_CHECKING,
         Any,
@@ -28,9 +28,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
     )
     from warnings import warn
 
-    from dataclasses import dataclass, field
-
-    from mpqp.core.binding import BindingParameters
+    from mpqp.core._types import BindingParameters
+    from mpqp.core.binding import BindingExecution
     from mpqp.core.circuit import QCircuit
     from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
     from mpqp.core.instruction.measurement.measure import Measure
@@ -238,7 +237,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                             Language.BRAKET
                         )
                         print(targets)
-                        braket_circuit.add(bracket_pre_measure, targets)
+                        braket_circuit.add(bracket_pre_measure)
                 if not skip_measurements:
                     if isinstance(instruction, BasisMeasure) and instruction.shots != 0:
                         braket_circuit.measure(targets)
@@ -276,6 +275,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 circuit.noises,
                 circuit.nb_qubits,
             )
+        if circuit.input_g_phase != 0:
+            from braket.circuits import Instruction
+            from braket.circuits.gates import GPhase
+
+            braket_circuit.add_instruction(Instruction(GPhase(circuit.input_g_phase)))
         return braket_circuit
 
     def _group_measurement_circuit(
@@ -504,6 +508,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         binding: CircuitBinding,
         device: AWSDevice,
         flatten: bool = True,
+        *,
+        resolved: list[BindingExecution] | None = None,
     ) -> tuple[ProgramSet, list[ProgramSetContext]]:
         """Translate an MPQP binding to Braket and group compatible Pauli terms.
 
@@ -543,14 +549,13 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.tools.binding_utils import (
             translate_binding_circuits,
         )
-        from mpqp.execution.devices import AWSDevice
 
-        executions = binding.unroll()
+        executions = binding.unroll() if resolved is None else resolved
         if binding.shots == 0:
             raise ValueError("Braket ProgramSets are not available with zero shots.")
 
         translated_circuits: dict[int, BraketCircuit] = translate_binding_circuits(
-            binding, AWSDevice.BRAKET_LOCAL_SIMULATOR
+            binding, device
         )
         eigenvalues_cache: dict[str, dict[str, npt.NDArray[np.int8]]] = {}
         # grouped_entries: "OrderedDict[tuple[Any, ...], dict[str, Any]]" = OrderedDict()
@@ -653,7 +658,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         )
 
     def circuitbinding_to_programset(
-        binding: "CircuitBinding", device: "AWSDevice", flatten: bool = False
+        binding: "CircuitBinding",
+        device: "AWSDevice",
+        flatten: bool = False,
+        *,
+        resolved: list[BindingExecution] | None = None,
     ) -> "tuple[ProgramSet, list[ProgramSetContext]]":
         """Convert an MPQP circuit binding to an AWS Braket ``ProgramSet``.
 
@@ -662,9 +671,13 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 to translate.
             device: AWS device targeted by the program set.
             flatten: If True, no executions in the programSet are going to be grouped together. If False, executions with the same circuit are going to be grouped if able.
+            resolved: Executions already resolved for this run. When omitted,
+                the binding is resolved during translation.
 
         Returns:
             The translated program set together with ordered contexts
             used by the AWS result adapter.
         """
-        return _cb_to_programset_pauli_grouping(binding, device, flatten)
+        return _cb_to_programset_pauli_grouping(
+            binding, device, flatten, resolved=resolved
+        )

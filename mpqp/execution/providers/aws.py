@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import math
 from contextlib import contextmanager
+from numbers import Real
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
+import numpy.typing as npt
 
-from mpqp.core import QCircuit
 from mpqp.core.binding import CircuitBinding
+from mpqp.core.circuit import QCircuit
 from mpqp.core.instruction.gates import CRk
 from mpqp.core.instruction.measurement import (
     BasisMeasure,
@@ -29,8 +31,106 @@ from mpqp.tools.errors import (
 
 if TYPE_CHECKING:
     from braket.circuits import Circuit
-    from braket.devices import Device as BraketDevice
+    from braket.circuits.observables import Hermitian
+    from braket.devices.device import Device as BraketDevice
+    from braket.program_sets import ProgramSet
     from braket.tasks import GateModelQuantumTaskResult, QuantumTask
+    from braket.tasks.program_set_quantum_task_result import (
+        CompositeEntry,
+        ProgramSetQuantumTaskResult,
+    )
+
+
+_EXACT_OBSERVABLE_MARKER = "// mpqp:exact-observables\n"
+
+
+def _ordered_measurement_probabilities(
+    probabilities: dict[str, float],
+    measured_qubits: list[int],
+    targets: list[int],
+) -> npt.NDArray[np.float64]:
+    """Return probabilities with bits ordered like the observable targets."""
+    measured_positions = {
+        qubit: position for position, qubit in enumerate(measured_qubits)
+    }
+    try:
+        target_positions = [measured_positions[target] for target in targets]
+    except KeyError as error:
+        raise ValueError(
+            f"Braket did not measure observable target {error.args[0]}."
+        ) from error
+
+    ordered_probabilities = np.zeros(2 ** len(targets), dtype=np.float64)
+    for measured_state, probability in probabilities.items():
+        target_state = "".join(
+            measured_state[position] for position in target_positions
+        )
+        ordered_probabilities[int(target_state, 2)] += probability
+    return ordered_probabilities
+
+
+def _embed_pauli_observable_for_braket(
+    observable: Observable,
+    targets: list[int],
+    nb_qubits: int,
+) -> Observable:
+    """Embed a target-local Pauli observable in the complete circuit."""
+    from mpqp.core.instruction.measurement.pauli_string import (
+        PauliString,
+        PauliStringMonomial,
+        pI,
+    )
+
+    embedded_pauli_string = PauliString()
+    for monomial in observable.pauli_string.monomials:
+        embedded_atoms = [pI] * nb_qubits
+        for local_index, target in enumerate(targets):
+            embedded_atoms[target] = monomial.atoms[local_index]
+        embedded_pauli_string += PauliStringMonomial(
+            monomial.coef,
+            embedded_atoms,
+        )
+    return Observable(embedded_pauli_string.simplify(), label=observable.label)
+
+
+def _run_braket_program_set(
+    job: Job,
+    device: "BraketDevice",
+    program_set: "ProgramSet",
+    reservation_arn: Optional[str] = None,
+) -> "ProgramSetQuantumTaskResult":
+    """Run a program set and bind its single Braket task id to the job."""
+    from braket.tasks.program_set_quantum_task_result import (
+        ProgramSetQuantumTaskResult,
+    )
+
+    job.status = JobStatus.RUNNING
+    with optional_reservation_arn(device, reservation_arn):
+        task = device.run(
+            program_set,
+            shots=program_set.total_shots,
+            inputs=None,
+        )
+    job.id = task.id
+    result = task.result()
+    assert isinstance(result, ProgramSetQuantumTaskResult)
+    return result
+
+
+def _run_braket_device(
+    target: AWSDevice,
+    device: "BraketDevice",
+    circuit: "ProgramSet | Circuit",
+    shots: Optional[int],
+    provider_params: Optional[BraketParams],
+    inputs: Optional[dict[str, float]] = None,
+) -> "QuantumTask":
+    """Run a Braket circuit, optionally inside a direct reservation."""
+    reservation_arn = (
+        provider_params.reservation_arn if provider_params is not None else None
+    )
+    with optional_reservation_arn(device, reservation_arn):
+        return device.run(circuit, shots=shots, inputs=inputs)
 
 
 def apply_noise_to_braket_circuit(
@@ -75,6 +175,7 @@ def apply_noise_to_braket_circuit(
                 "Cannot simulate noisy circuit with CRk gate due to an error on"
                 " AWS Braket side."
             )
+
         noisy_circuit.apply_gate_noise(
             braket_noise,  # pyright: ignore[reportArgumentType]
             target_gates=(
@@ -87,9 +188,10 @@ def apply_noise_to_braket_circuit(
                 else None
             ),
             target_qubits=(
-                noise.targets
-                if noise.targets and set(noise.targets) != set(range(nb_qubits))
-                else None
+                None
+                if noise._dynamic  # pyright: ignore[reportPrivateUsage]
+                or set(noise.targets) == set(range(nb_qubits))
+                else noise.targets
             ),
         )
 
@@ -118,7 +220,6 @@ def run_braket(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-
     # TODO : [multi-obs] update this to take into account the case when we have list of Observables
     # TODO : [multi-obs] check if Braket allows for a list of several observables
     if not isinstance(job.device, AWSDevice):
@@ -138,10 +239,10 @@ def run_braket(
     from braket.tasks import GateModelQuantumTaskResult
 
     try:
-        if isinstance(job.measure, ExpectationMeasure):
-            return run_braket_observable(job, provider_params)
         if isinstance(job.circuit, CircuitBinding):
             return run_circuit_binding(job, provider_params)
+        if isinstance(job.measure, ExpectationMeasure):
+            return run_braket_observable(job, provider_params)
         _, task = submit_job_braket(job, provider_params)
         res = task.result()
         if TYPE_CHECKING:
@@ -196,18 +297,26 @@ def run_pseudo_circuit_binding(
     translated_circuit = translate_binding_circuits(cb, job.device)
     translated_measurement = translate_binding_measurements(cb, job.device)
     device = get_braket_device(job.device, is_noisy=cb.is_noisy)
-    reservation_arn = provider_params.reservation_arn if provider_params else None
     results = []
+    job_ids: list[str] = []
 
     job.status = JobStatus.RUNNING
-    for c, v, m in cb.unroll():
+    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+    for c, v, m in resolved:
         transpiled_circuit = translated_circuit[id(c)]
         transpiled_measurement = (
             translated_measurement[id(m)] if m is not None else None
         )
-        braket_inputs = (
-            {str(key): value for key, value in v.items()} if v is not None else None
-        )
+        braket_inputs: Optional[dict[str, float]] = None
+        if v is not None:
+            braket_inputs = {}
+            for key, value in v.items():
+                if not isinstance(value, Real):
+                    raise TypeError(
+                        "Braket circuit parameters must be real numbers, "
+                        f"but parameter {key} has value {value}."
+                    )
+                braket_inputs[str(key)] = float(value)
 
         if TYPE_CHECKING:
             assert isinstance(transpiled_circuit, braket_Circuit)
@@ -223,14 +332,19 @@ def run_pseudo_circuit_binding(
         if job.job_type == JobType.STATE_VECTOR:
             executable_circuit.state_vector()  # pyright: ignore[reportAttributeAccessIssue]
 
-        with optional_reservation_arn(device, reservation_arn):
-            task = device.run(
-                executable_circuit,
-                shots=0,
-                inputs=braket_inputs,  # pyright: ignore[reportArgumentType]
-            )
+        task = _run_braket_device(
+            job.device,
+            device,
+            executable_circuit,
+            0,
+            provider_params,
+            inputs=braket_inputs,
+        )
 
-        local_job = Job(job.job_type, c, job.device, m, v)
+        job_ids.append(task.id)
+        job.id = job_ids[0] if len(job_ids) == 1 else list(job_ids)
+
+        local_job = Job(job.job_type, c, job.device, m, v, mode=job.mode)
         local_job.id = task.id
         local_job.status = JobStatus.DONE
         if job.job_type == JobType.STATE_VECTOR:
@@ -238,8 +352,11 @@ def run_pseudo_circuit_binding(
             if TYPE_CHECKING:
                 assert isinstance(vector, (list, np.ndarray))
             state_vector = StateVector(vector, nb_qubits=local_job.circuit.nb_qubits)
-            results.append(Result(local_job, state_vector, 0, 0))
+            results.append(
+                Result(local_job, state_vector, 0, 0, g_phase_handling=False)
+            )
 
+    job.status = JobStatus.DONE
     return BatchResult(results)
 
 
@@ -262,17 +379,9 @@ def run_circuit_binding(
     Returns:
         The individual execution results in binding order.
 
-    Note:
-        Native observable results report the standard error of the estimated
-        mean, including each Pauli term's coefficient. Terms are sampled in
-        separate executions, so their estimator variances are added before
-        taking the square root. Grouped results retain the per-term standard
-        errors of unit-coefficient monomials instead.
-
     Raises:
         ValueError: If the job does not target an AWS device.
     """
-    from mpqp import Job
 
     circuitBinding = job.circuit
     assert isinstance(circuitBinding, CircuitBinding)
@@ -284,18 +393,23 @@ def run_circuit_binding(
             f"{job.device} instead"
         )
     device = get_braket_device(job.device, is_noisy=circuitBinding.is_noisy)
-    reservation_arn = provider_params.reservation_arn if provider_params else None
-    braket_circuit, contexts = circuitBinding.to_other_device(job.device)
+    from mpqp.translation.braket import circuitbinding_to_programset
+
+    resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
+    braket_circuit, jobs = circuitbinding_to_programset(
+        circuitBinding, job.device, resolved=resolved
+    )
 
     if TYPE_CHECKING:
         from braket.circuits import Circuit as braket_Circuit
 
         assert isinstance(braket_circuit, braket_Circuit)
-    with optional_reservation_arn(device, reservation_arn):
-        task = device.run(braket_circuit, shots=None, inputs=None)
-    task_result = task.result()
-    nb_shots = circuitBinding.shots if circuitBinding.shots is not None else 0
+    job.status = JobStatus.RUNNING
+    task = _run_braket_device(job.device, device, braket_circuit, None, provider_params)
     job.id = task.id
+    task_result = task.result()
+    nbr_shots = circuitBinding.shots if circuitBinding.shots is not None else 0
+
     job.status = JobStatus.DONE
 
     if TYPE_CHECKING:
@@ -305,325 +419,489 @@ def run_circuit_binding(
 
         assert isinstance(task_result, ProgramSetQuantumTaskResult)
     results = []
-    for context in contexts:
+    for context in jobs:
+        local_job = Job(
+            job.job_type,
+            context.circuit,
+            job.device,
+            measurement=context.measurement,
+            values=context.values,
+            mode=job.mode,
+        )
+        local_job.id = job.id
+        local_job.status = job.status
         if isinstance(context.measurement, ExpectationMeasure):
             if context.optimized:
                 from mpqp.tools.pauli_grouping import (
-                    reconstruct_full_counts,
-                    build_pauli_monomial_expectation_value,
                     build_pauli_grouping_result,
+                    build_pauli_monomial_expectation_value,
+                    reconstruct_full_counts,
                 )
-                from mpqp.execution import Job
 
-                local_job = Job(
-                    job.job_type,
-                    context.circuit,
-                    job.device,
-                    context.measurement,
-                    context.values,
-                )
-                if TYPE_CHECKING:
-                    assert context.eigenvalues
-                nbr_execution = len(context.eigenvalues)
-                full_counts: list[float] = []
-                exp_values = {}
-                variance = {}
-                for i in range(nbr_execution):
-                    task_result_index, sub_result_index = context.result_index[i]
-                    result = task_result[task_result_index][sub_result_index]
-                    eigen = context.eigenvalues[i]
-                    full_counts = reconstruct_full_counts(
-                        result.probabilities,
+                if context.eigenvalues is None:
+                    raise ValueError("Grouped Braket context has no eigenvalues.")
+                exp_values: dict[str, float] = {}
+                errors: dict[str, float] = {}
+                for result_location, eigenvalues in zip(
+                    context.result_index, context.eigenvalues, strict=True
+                ):
+                    entry_index, executable_index = result_location
+                    provider_result = task_result[entry_index][executable_index]
+                    probabilities = reconstruct_full_counts(
+                        provider_result.probabilities,
                         2**context.measurement.nb_qubits,
                     )
-                    local_data = build_pauli_monomial_expectation_value(
-                        full_counts, eigen, nb_shots
+                    local_values, local_errors = build_pauli_monomial_expectation_value(
+                        probabilities, eigenvalues, nbr_shots
                     )
-                    exp_values.update(local_data[0])
-                    variance.update(local_data[1])
-
-                local_result = build_pauli_grouping_result(
-                    local_job, exp_values, variance
+                    exp_values.update(local_values)
+                    errors.update(local_errors)
+                results.append(
+                    build_pauli_grouping_result(local_job, exp_values, errors)
                 )
+                continue
 
-                results.append(local_result)
-            else:
-                exp_values = {}
-                variances = {}
-                result_index = 0
-                for obs_index, span in enumerate(context.executable_spans):
-                    local_result = 0
-                    local_variance = 0
-                    for i in range(span):
-                        task_result_index, sub_result_index = context.result_index[
-                            result_index
-                        ]
-                        result = task_result[task_result_index][sub_result_index]
-                        result_index += 1
-
-                        exp_value = result.expectation
-                        observable = result.observable
-                        if exp_value is None or observable is None:
-                            raise ValueError(
-                                "Braket returned no observable expectation."
-                            )
-                        monom_variance = (
-                            max(0.0, observable.coefficient**2 - exp_value**2)
-                            / nb_shots
-                            if nb_shots != 0
-                            else 0.0
+            exp_values: dict[str, float] = {}
+            standard_errors: dict[str, float] = {}
+            result_index = 0
+            for observable_index, span in enumerate(context.executable_spans or []):
+                expectation = 0.0
+                estimator_variance = 0.0
+                for _ in range(span):
+                    entry_index, executable_index = context.result_index[result_index]
+                    provider_result = task_result[entry_index][executable_index]
+                    result_index += 1
+                    value = provider_result.expectation
+                    observable = provider_result.observable
+                    if value is None or observable is None:
+                        raise ValueError("Braket returned no observable expectation.")
+                    expectation += value
+                    if nbr_shots:
+                        estimator_variance += (
+                            max(0.0, observable.coefficient**2 - value**2) / nbr_shots
                         )
-                        local_result += exp_value
-                        local_variance += monom_variance
-                    obs_name = context.measurement.observables[obs_index].label
-                    if obs_name is None:
-                        obs_name = f"observable_{obs_index}"
-                    exp_values.update({obs_name: local_result})
-                    variances.update({obs_name: math.sqrt(local_variance)})
-                if len(exp_values) == 1:
-                    name = list(exp_values.keys())[0]
-                    exp_values = exp_values[name]
-                    variances = variances[name]
-                local_job = Job(
-                    JobType.OBSERVABLE,
-                    context.circuit,
-                    AWSDevice.BRAKET_LOCAL_SIMULATOR,
-                    context.measurement,
-                    context.values,
+                name = (
+                    context.measurement.observables[observable_index].label
+                    or f"observable_{observable_index}"
                 )
-                results.append(Result(local_job, exp_values, variances, shots=nb_shots))
-        else:
-            task_result_index, sub_result_index = context.result_index[0]
-            result = task_result[task_result_index][sub_result_index]
-            counts = result.counts
-            sample_info = []
-            if TYPE_CHECKING:
-                assert context.measurement
-            for state in counts.keys():
-                sample_info.append(
-                    Sample(
-                        context.measurement.nb_qubits,
-                        count=counts[state],
-                        bin_str=state,
+                exp_values[name] = expectation
+                standard_errors[name] = math.sqrt(estimator_variance)
+            if len(exp_values) == 1:
+                name = next(iter(exp_values))
+                results.append(
+                    Result(
+                        local_job,
+                        exp_values[name],
+                        standard_errors[name],
+                        shots=nbr_shots,
                     )
                 )
-            local_job = Job(
-                JobType.SAMPLE,
-                context.circuit,
-                AWSDevice.BRAKET_LOCAL_SIMULATOR,
-                context.measurement,
-                context.values,
+            else:
+                results.append(
+                    Result(local_job, exp_values, standard_errors, shots=nbr_shots)
+                )
+            continue
+
+        entry_index, executable_index = context.result_index[0]
+        counts = task_result[entry_index][executable_index].counts
+        if context.measurement is None:
+            raise ValueError("Sample Braket context has no measurement.")
+        samples = [
+            Sample(
+                context.measurement.nb_qubits,
+                count=count,
+                bin_str=state,
             )
-            results.append(Result(local_job, data=sample_info, shots=nb_shots))
+            for state, count in counts.items()
+        ]
+        results.append(Result(local_job, samples, shots=nbr_shots))
+
     return BatchResult(results)
+
+
+def _prepare_exact_braket_observables(
+    measure: ExpectationMeasure,
+    circuit: "Circuit",
+) -> list[list[tuple[int, float]]]:
+    """Attach coefficient-free expectations and map them to MPQP observables."""
+    from braket.circuits.observables import Hermitian
+    from braket.circuits.observables import I as BraketIdentity
+    from braket.circuits.result_types import Expectation
+
+    braket_targets = measure.targets
+    result_specs: list[list[tuple[Expectation, float]]] = []
+
+    # Braket mishandles coefficients on Pauli strings. Evaluate unique,
+    # coefficient-free monomials and recombine them locally instead.
+    for observable in measure.observables:
+        observable_specs: list[tuple[Expectation, float]] = []
+        if observable._pauli_string is not None:  # pyright: ignore[reportPrivateUsage]
+            for monomial in observable.pauli_string.monomials:
+                if TYPE_CHECKING:
+                    assert isinstance(monomial.coef, (int, float))
+                coefficient = float(monomial.coef)
+                if coefficient == 0:
+                    continue
+                braket_observable = (monomial / coefficient).to_other_language(
+                    Language.BRAKET
+                )
+                result_type = Expectation(
+                    observable=braket_observable,
+                    target=braket_targets,
+                )
+                observable_specs.append((result_type, coefficient))
+
+            if not observable_specs:
+                result_type = Expectation(
+                    observable=BraketIdentity(),
+                    target=[braket_targets[0]],
+                )
+                observable_specs.append((result_type, 0.0))
+        else:
+            braket_observable = Hermitian(
+                observable.matrix,
+                display_name=(
+                    observable.label if observable.label is not None else "Hermitian"
+                ),
+            )
+            result_type = Expectation(
+                observable=braket_observable,
+                target=braket_targets,
+            )
+            observable_specs.append((result_type, 1.0))
+        result_specs.append(observable_specs)
+
+    for observable_specs in result_specs:
+        for result_type, _ in observable_specs:
+            if result_type not in circuit.result_types:
+                circuit.add_result_type(result_type)
+    return [
+        [
+            (circuit.result_types.index(result_type), coefficient)
+            for result_type, coefficient in observable_specs
+        ]
+        for observable_specs in result_specs
+    ]
+
+
+def _extract_exact_braket_observables(
+    exact_result: "GateModelQuantumTaskResult",
+    job: Job,
+    result_specs: list[list[tuple[int, float]]],
+) -> Result:
+    """Recombine provider expectations into the original MPQP observables."""
+    assert isinstance(job.measure, ExpectationMeasure)
+    results: dict[str, float] = {}
+    errors: dict[str, None] = {}
+    for index, observable_specs in enumerate(result_specs):
+        results[f"observable_{index}"] = sum(
+            coefficient * float(exact_result.values[result_index].real)
+            for result_index, coefficient in observable_specs
+        )
+        errors[f"observable_{index}"] = None
+    job.status = JobStatus.DONE
+    if len(results) == 1:
+        return Result(job, results["observable_0"], None, job.measure.shots)
+    return Result(job, results, errors, job.measure.shots)
+
+
+def _run_exact_braket_observables(
+    job: Job,
+    transpiled_circuit: "Circuit",
+    device: "BraketDevice",
+    reservation_arn: Optional[str] = None,
+) -> Result:
+    """Evaluate all exact observables as result types of one circuit."""
+    from copy import deepcopy
+
+    from braket.circuits.serialization import IRType
+    from braket.ir.openqasm import Program
+    from braket.tasks import GateModelQuantumTaskResult
+
+    assert isinstance(job.measure, ExpectationMeasure)
+    exact_circuit = deepcopy(transpiled_circuit)
+    result_specs = _prepare_exact_braket_observables(job.measure, exact_circuit)
+
+    job.status = JobStatus.RUNNING
+    task_specification: Circuit | Program = exact_circuit
+    if job.device.is_remote():
+        program = exact_circuit.to_ir(IRType.OPENQASM)
+        assert isinstance(program, Program)
+        program.source = _EXACT_OBSERVABLE_MARKER + program.source
+        task_specification = program
+    with optional_reservation_arn(device, reservation_arn):
+        task = device.run(task_specification, shots=0, inputs=None)
+    job.id = task.id
+    exact_result = task.result()
+    assert isinstance(exact_result, GateModelQuantumTaskResult)
+    return _extract_exact_braket_observables(exact_result, job, result_specs)
+
+
+def _uses_braket_pauli_grouping(measure: ExpectationMeasure) -> bool:
+    """Whether every observable can use the grouped Pauli execution path."""
+    return bool(measure.optimize_measurement) and all(
+        observable._pauli_string is not None  # pyright: ignore[reportPrivateUsage]
+        for observable in measure.observables
+    )
+
+
+def _run_optimized_braket_observables(
+    job: Job,
+    transpiled_circuit: "Circuit",
+    device: "BraketDevice",
+    reservation_arn: Optional[str] = None,
+) -> Result:
+    """Evaluate grouped Pauli observables in one Braket program set."""
+    from braket.program_sets import ProgramSet
+
+    assert isinstance(job.measure, ExpectationMeasure)
+    job.measure.pre_transpile_observables(job.device)
+    _, transpiled_pre_measures = job.measure.translated_pre_measures[job.device]
+
+    programs = []
+    for pre_measure in transpiled_pre_measures:
+        circuit = transpiled_circuit + pre_measure
+        programs.append(circuit)
+
+    program_set = ProgramSet(programs, shots_per_executable=job.measure.shots)
+    program_set_result = _run_braket_program_set(
+        job, device, program_set, reservation_arn
+    )
+    return _extract_optimized_braket_observables(program_set_result, job)
+
+
+def _extract_optimized_braket_observables(
+    program_set_result: "ProgramSetQuantumTaskResult",
+    job: Job,
+) -> Result:
+    """Reconstruct grouped observable values from an existing program-set result."""
+    from mpqp.tools.pauli_grouping import pauli_monomial_eigenvalues
+
+    assert isinstance(job.measure, ExpectationMeasure)
+    if job.device not in job.measure.translated_pre_measures:
+        eigenvalues = [
+            {monomial.name: pauli_monomial_eigenvalues(monomial) for monomial in group}
+            for group in job.measure.get_pauli_grouping()
+        ]
+    else:
+        eigenvalues, _ = job.measure.translated_pre_measures[job.device]
+
+    from mpqp.tools.pauli_grouping import (
+        build_pauli_grouping_result,
+        build_pauli_monomial_expectation_value,
+    )
+
+    expectation_values: dict[str, float] = {}
+    standard_errors: dict[str, float] = {}
+    for eigenvalues_by_name, program_result in zip(
+        eigenvalues, program_set_result.entries, strict=True
+    ):
+        if TYPE_CHECKING:
+            assert isinstance(program_result, CompositeEntry)
+        measured_entry = program_result.entries[0]
+        probabilities = _ordered_measurement_probabilities(
+            measured_entry.probabilities,
+            measured_entry.measured_qubits,
+            job.measure.targets,
+        )
+        local_values, local_errors = build_pauli_monomial_expectation_value(
+            probabilities.tolist(),
+            eigenvalues_by_name,
+            job.measure.shots,
+        )
+        expectation_values.update(local_values)
+        standard_errors.update(local_errors)
+
+    job.status = JobStatus.DONE
+    return build_pauli_grouping_result(job, expectation_values, standard_errors)
+
+
+def _sampled_braket_observable_bases(
+    measure: ExpectationMeasure,
+) -> list["Hermitian | None"]:
+    """Prepare matrix measurement bases while preserving Pauli representations."""
+    from braket.circuits.observables import Hermitian
+
+    return [
+        (
+            Hermitian(
+                observable.matrix,
+                display_name=(
+                    observable.label if observable.label is not None else "Hermitian"
+                ),
+            )
+            if observable._pauli_string is None  # pyright: ignore[reportPrivateUsage]
+            else None
+        )
+        for observable in measure.observables
+    ]
+
+
+def _run_sampled_braket_observables(
+    job: Job,
+    transpiled_circuit: "Circuit",
+    device: "BraketDevice",
+    reservation_arn: Optional[str] = None,
+) -> Result:
+    """Evaluate ungrouped sampled observables in one Braket program set."""
+    from copy import deepcopy
+
+    from braket.circuits import Instruction
+    from braket.circuits.observables import Sum
+    from braket.program_sets import CircuitBinding, ProgramSet
+
+    assert isinstance(job.measure, ExpectationMeasure)
+    programs = []
+    bases = _sampled_braket_observable_bases(job.measure)
+
+    for observable, basis in zip(job.measure.observables, bases, strict=True):
+        if basis is not None:
+            circuit = deepcopy(transpiled_circuit)
+            for gate in basis.basis_rotation_gates:
+                circuit.add_instruction(Instruction(gate, target=job.measure.targets))
+            circuit.measure(job.measure.targets)
+            programs.append(circuit)
+        else:
+            embedded_observable = _embed_pauli_observable_for_braket(
+                observable,
+                job.measure.targets,
+                job.circuit.nb_qubits,
+            )
+            braket_observable = embedded_observable.to_other_language(Language.BRAKET)
+            assert isinstance(braket_observable, Sum)
+            programs.append(
+                CircuitBinding(
+                    deepcopy(transpiled_circuit),
+                    observables=braket_observable,
+                )
+            )
+
+    program_set = ProgramSet(programs, shots_per_executable=job.measure.shots)
+    program_set_result = _run_braket_program_set(
+        job, device, program_set, reservation_arn
+    )
+    return _extract_sampled_braket_observables(program_set_result, job, bases)
+
+
+def _extract_sampled_braket_observables(
+    program_set_result: "ProgramSetQuantumTaskResult",
+    job: Job,
+    bases: list["Hermitian | None"],
+) -> Result:
+    """Reconstruct ungrouped observables from the submitted measurement bases."""
+    assert isinstance(job.measure, ExpectationMeasure)
+
+    results: dict[str, float] = {}
+    errors: dict[str, None] = {}
+    for observable_index, (basis, program_result) in enumerate(
+        zip(bases, program_set_result.entries, strict=True)
+    ):
+        if TYPE_CHECKING:
+            assert isinstance(program_result, CompositeEntry)
+        if basis is None:
+            expectation = program_result.expectation()
+            if expectation is None:
+                raise ValueError(
+                    "Braket did not return an expectation value for "
+                    f"observable_{observable_index}."
+                )
+        else:
+            measured_entry = program_result.entries[0]
+            probabilities = _ordered_measurement_probabilities(
+                measured_entry.probabilities,
+                measured_entry.measured_qubits,
+                job.measure.targets,
+            )
+            expectation = np.dot(basis.eigenvalues, probabilities)
+
+        results[f"observable_{observable_index}"] = float(expectation)
+        errors[f"observable_{observable_index}"] = None
+    job.status = JobStatus.DONE
+    if len(results) == 1:
+        return Result(job, results["observable_0"], None, job.measure.shots)
+    return Result(job, results, errors, job.measure.shots)
+
+
+def _extract_braket_program_set_observables(
+    program_set_result: "ProgramSetQuantumTaskResult",
+    job: Optional[Job],
+) -> Result:
+    """Select the observable reconstruction matching the original MPQP job."""
+    if job is not None and isinstance(job.circuit, CircuitBinding):
+        raise NotImplementedError(
+            "Retrieving Braket circuit-binding results is not supported."
+        )
+    if (
+        job is None
+        or job.job_type != JobType.OBSERVABLE
+        or not isinstance(job.measure, ExpectationMeasure)
+        or job.measure.shots <= 0
+    ):
+        raise ValueError(
+            "Retrieving a sampled Braket observable result requires the "
+            "original MPQP `Job`."
+        )
+    if _uses_braket_pauli_grouping(job.measure):
+        return _extract_optimized_braket_observables(program_set_result, job)
+    return _extract_sampled_braket_observables(
+        program_set_result, job, _sampled_braket_observable_bases(job.measure)
+    )
 
 
 def run_braket_observable(
     job: Job, provider_params: Optional[BraketParams] = None
 ) -> Result:
-    """Returns the result of an ``OBSERVABLE`` job.
+    """Run an ``OBSERVABLE`` job as one Braket task.
 
     If :attr:`~mpqp.execution.job.Job.measure.optimize_measurement`, this
     function will run based on the grouping of the pauli monomials (Read
     :ref:`Pauli Grouping <pauli-grouping>` for more information).
 
-    Otherwise each observable will be ran one by one.
+    Exact simulations attach all expectation result types to one circuit.
+    Sampled simulations submit all required circuits in one program set. Both
+    cases therefore create a single Braket task and bind its id to ``job.id``.
 
     Args:
         job: Job to be executed.
         provider_params: AWS-specific execution parameters.
 
     Returns:
-        A result containing the expectation values of the observables.
+        The result containing one expectation value when the measure contains
+        one observable, or a dictionary indexed by observable when it contains
+        several observables.
+
+    Raises:
+        NotImplementedError: If the job does not contain a measurement.
+
+    Note:
+        This function is not meant to be used directly. Use
+        :func:`mpqp.execution.runner.run` instead.
     """
     from braket.circuits import Circuit
-    from braket.tasks import GateModelQuantumTaskResult
 
-    if TYPE_CHECKING:
-        assert isinstance(job.measure, ExpectationMeasure)
-        assert isinstance(job.device, AWSDevice)
-
+    assert isinstance(job.device, AWSDevice)
     assert isinstance(job.circuit, QCircuit)
-    circuit = job.circuit.without_measurements()
-    if circuit.transpiled_circuit is None:
-        transpiled_circuit = circuit.to_other_device(job.device)
-    else:
-        transpiled_circuit = circuit.transpiled_circuit
-        if TYPE_CHECKING:
-            assert isinstance(transpiled_circuit, Circuit)
+    transpiled_circuit = job.circuit.transpiled_for_device(job.device)
+    assert isinstance(transpiled_circuit, Circuit)
 
-    device = get_braket_device(
-        job.device,
-        is_noisy=bool(job.circuit.noises),
-    )
+    if job.measure is None:
+        raise NotImplementedError("job.measure is None")
+    assert isinstance(job.measure, ExpectationMeasure)
+
+    device = get_braket_device(job.device, is_noisy=bool(job.circuit.noises))
     reservation_arn = provider_params.reservation_arn if provider_params else None
-
-    if job.measure.optimize_measurement:
-        # need: job, language,
-        # returns: grouping, monomials, pre_measure
-        from mpqp.tools.pauli_grouping import (
-            find_qubitwise_rotations,
-            pauli_monomial_eigenvalues,
+    if job.measure.shots == 0:
+        return _run_exact_braket_observables(
+            job, transpiled_circuit, device, reservation_arn
         )
 
-        if job.measure.pre_transpiled is None:
-            grouping = job.measure.get_pauli_grouping()
-            pre_measure = [
-                QCircuit(
-                    find_qubitwise_rotations(group, job.measure.targets)
-                    + (
-                        [BasisMeasure(targets=job.measure.targets)]
-                        if job.measure.shots != 0
-                        else []
-                    )
-                )
-                for group in grouping
-            ]
-            for circuit in pre_measure:
-                for (
-                    instr
-                ) in circuit._instructions:  # pyright: ignore[reportPrivateUsage]
-                    instr.targets = [job.measure.targets[t] for t in instr.targets]
-            transpiled_pre_measures = [
-                pre_m.to_other_language(Language.BRAKET) for pre_m in pre_measure
-            ]
-            eigenvalues = [
-                {
-                    monomial.name: pauli_monomial_eigenvalues(monomial)
-                    for monomial in group
-                }
-                for group in grouping
-            ]
-        else:
-            eigenvalues, transpiled_pre_measures = (
-                job.measure.pre_transpiled
-            )  # pyright: ignore[reportGeneralTypeIssues]
-
-        expectation_values, errors = {}, {}
-        job.status = JobStatus.RUNNING
-        for eigenvalues, pre_measure in zip(eigenvalues, transpiled_pre_measures):
-            if job.measure.shots == 0:
-                cirq = transpiled_circuit + pre_measure
-                cirq.state_vector()  # pyright: ignore[reportAttributeAccessIssue]
-                with optional_reservation_arn(device, reservation_arn):
-                    local_result = device.run(
-                        cirq,
-                        shots=0,
-                        inputs=None,  # disable_qubit_rewiring=True
-                    ).result()
-
-                assert isinstance(local_result, GateModelQuantumTaskResult)
-                values = local_result.values[0]
-                sorted_values: list[float] = []
-                for i in range(len(values)):
-                    sorted_values.append(float(np.abs(values[i]) ** 2))
-            else:
-                with optional_reservation_arn(device, reservation_arn):
-                    local_result = device.run(
-                        transpiled_circuit + pre_measure,
-                        shots=job.measure.shots,
-                        inputs=None,
-                        # disable_qubit_rewiring=True,
-                    )
-                result = local_result.result()
-                assert isinstance(result, GateModelQuantumTaskResult)
-
-                length = 2**job.measure.nb_qubits
-                from mpqp.tools.pauli_grouping import reconstruct_full_counts
-
-                sorted_values: list[float] = reconstruct_full_counts(
-                    result.measurement_probabilities, length
-                )
-            from mpqp.tools.pauli_grouping import build_pauli_monomial_expectation_value
-
-            exp_values, error = build_pauli_monomial_expectation_value(
-                sorted_values, eigenvalues, job.measure.shots
-            )
-            expectation_values.update(exp_values)
-            errors.update(error)
-        from mpqp.tools.pauli_grouping import build_pauli_grouping_result
-
-        return build_pauli_grouping_result(
-            job, expectation_values, errors if job.measure.shots != 0 else None
+    if _uses_braket_pauli_grouping(job.measure):
+        return _run_optimized_braket_observables(
+            job, transpiled_circuit, device, reservation_arn
         )
-
-    else:
-        from copy import deepcopy
-
-        results, errors = {}, {}
-        braket_sum = None
-        index = []
-        for i, obs in enumerate(job.measure.observables):
-            from braket.circuits.observables import Hermitian
-
-            if job.measure.shots == 0:
-                # TODO: Remove this when Braket will have fixed PauliString with coeff
-                # force the conversion to matrix to avoid issues with pauli_string with coeff
-                if obs.is_pauli_set:
-                    obs = deepcopy(obs)
-                    obs.matrix
-                    obs._pauli_string = None  # pyright: ignore[reportPrivateUsage]
-            braket_obs = obs.to_other_language(Language.BRAKET)
-
-            if isinstance(braket_obs, Hermitian):
-                copy = deepcopy(transpiled_circuit)
-                copy.expectation(  # pyright: ignore[reportAttributeAccessIssue]
-                    observable=braket_obs, target=job.measure.targets
-                )
-                job.status = JobStatus.RUNNING
-                # TODO: handle disable_qubit_rewiring, linked to verbatim box but crashes when not in use.
-                with optional_reservation_arn(device, reservation_arn):
-                    local_result = device.run(
-                        copy,
-                        shots=job.measure.shots,
-                        inputs=None,
-                        # disable_qubit_rewiring=True,
-                    ).result()
-                assert isinstance(local_result, GateModelQuantumTaskResult)
-                results.update({f"observable_{i}": local_result.values[0].real})
-                errors.update({f"observable_{i}": None})
-            else:
-                index.append(i)
-                results.update({f"observable_{i}": None})
-                errors.update({f"observable_{i}": None})
-                braket_sum = (
-                    braket_sum + braket_obs if braket_sum is not None else braket_obs
-                )
-
-        if braket_sum is not None:
-            from braket.circuits.observables import Sum
-            from braket.program_sets import CircuitBinding, ProgramSet
-            from braket.tasks.program_set_quantum_task_result import (
-                ProgramSetQuantumTaskResult,
-            )
-
-            if not isinstance(braket_sum, Sum):
-                braket_sum = [braket_sum]
-            copy = deepcopy(transpiled_circuit)
-            program_set = ProgramSet(
-                CircuitBinding(
-                    copy,
-                    observables=braket_sum,
-                )
-            )
-            job.status = JobStatus.RUNNING
-
-            with optional_reservation_arn(device, reservation_arn):
-                local_result = device.run(
-                    program_set,
-                    shots=program_set.total_executables * job.measure.shots,
-                    inputs=None,
-                    # disable_qubit_rewiring=True,
-                ).result()
-            assert isinstance(local_result, ProgramSetQuantumTaskResult)
-            for res in local_result:
-                for i, value in enumerate(res.entries):
-                    results.update({f"observable_{index[i]}": value.expectation})
-                    errors.update({f"observable_{index[i]}": None})
-
-        if len(results) == 1:
-            return Result(job, results["observable_0"], None, job.measure.shots)
-    return Result(job, results, errors, job.measure.shots)
+    return _run_sampled_braket_observables(
+        job, transpiled_circuit, device, reservation_arn
+    )
 
 
 def submit_job_braket(
@@ -651,46 +929,36 @@ def submit_job_braket(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
-
     if not isinstance(job.device, AWSDevice):
         raise ValueError(
             "`job` must correspond to an `AWSDevice`, but corresponds to a "
             f"{job.device} instead"
         )
+    assert isinstance(job.circuit, QCircuit)
 
     if job.job_type == JobType.STATE_VECTOR and job.device.is_remote():
         raise DeviceJobIncompatibleError(
             "State vector cannot be computed using AWS Braket remote simulators"
             " and devices. Please use the LocalSimulator instead"
         )
-    if isinstance(job.circuit, QCircuit):
-        if job.job_type == JobType.SAMPLE and job.measure is None:
-            raise ValueError("`SAMPLE` jobs must have a measure.")
-        if job.job_type == JobType.OBSERVABLE and not isinstance(
-            job.measure, ExpectationMeasure
-        ):
-            raise ValueError("`OBSERVABLE` jobs must have an `ExpectationMeasure`.")
+    if job.job_type == JobType.SAMPLE and job.measure is None:
+        raise ValueError("`SAMPLE` jobs must have a measure.")
+    if job.job_type == JobType.OBSERVABLE and not isinstance(
+        job.measure, ExpectationMeasure
+    ):
+        raise ValueError("`OBSERVABLE` jobs must have an `ExpectationMeasure`.")
     is_noisy = bool(job.circuit.noises)
     if is_noisy and job.job_type not in [JobType.SAMPLE, JobType.OBSERVABLE]:
         raise ValueError(
             f"Job of type {job.job_type} is not supported for noisy circuits."
         )
 
-    if TYPE_CHECKING:
-        assert isinstance(job.circuit, QCircuit)
-
     from braket.circuits import Circuit
 
     device = get_braket_device(job.device, is_noisy=is_noisy)
-    reservation_arn = provider_params.reservation_arn if provider_params else None
-
-    if job.circuit.transpiled_circuit is None:
-        braket_circuit = job.circuit.to_other_device(job.device)
-    else:
-        braket_circuit = job.circuit.transpiled_circuit
+    braket_circuit = job.circuit.transpiled_for_device(job.device)
     if TYPE_CHECKING:
         assert isinstance(braket_circuit, Circuit)
-
     if job.job_type == JobType.STATE_VECTOR:
         # rebind safe_retrieve_samples from braket to Normalize the probability
         # because the bracket does not do so and this causes a crash.
@@ -709,39 +977,39 @@ def submit_job_braket(
         braket_circuit.state_vector()  # pyright: ignore[reportAttributeAccessIssue]
         job.status = JobStatus.RUNNING
 
-        with optional_reservation_arn(device, reservation_arn):
-            task = device.run(braket_circuit, shots=0, inputs=None)
+        task = _run_braket_device(
+            job.device, device, braket_circuit, 0, provider_params
+        )
 
     elif job.job_type == JobType.SAMPLE:
         if TYPE_CHECKING:
             assert job.measure is not None
         job.status = JobStatus.RUNNING
-
-        with optional_reservation_arn(device, reservation_arn):
-            task = device.run(
-                braket_circuit,
-                shots=job.measure.shots,
-                inputs=None,
-                # disable_qubit_rewiring=True,
-            )
+        task = _run_braket_device(
+            job.device, device, braket_circuit, job.measure.shots, provider_params
+        )
 
     elif job.job_type == JobType.OBSERVABLE:
-        # TODO : [multi-obs] update this to take into account the case when we have list of Observables
         if TYPE_CHECKING:
             assert isinstance(job.measure, ExpectationMeasure)
 
-        if job.measure.observables[0].pre_transpiled is None:
+        # TODO : [multi-obs] update this to take into account the case when we have list of Observables
+        #  and in this case looping over the list of observables is not sufficient, we have to take into account the
+        #  grouping and do it manually if job.measure.optimize_measurement is true otherwise do it sequentially
+        cached_observable = job.measure.observables[0].pre_transpiled.get(job.device)
+        if cached_observable is None:
             herm_op = job.measure.observables[0].to_other_language(Language.BRAKET)
         else:
-            herm_op = job.measure.observables[0].pre_transpiled
+            herm_op = cached_observable
         braket_circuit.expectation(  # pyright: ignore[reportAttributeAccessIssue]
             observable=herm_op, target=job.measure.targets
         )
 
         job.status = JobStatus.RUNNING
 
-        with optional_reservation_arn(device, reservation_arn):
-            task = device.run(braket_circuit, shots=job.measure.shots, inputs=None)
+        task = _run_braket_device(
+            job.device, device, braket_circuit, job.measure.shots, provider_params
+        )
     else:
         raise NotImplementedError(f"Job of type {job.job_type} not handled.")
 
@@ -816,7 +1084,8 @@ def extract_result(
         if TYPE_CHECKING:
             assert isinstance(vector, (list, np.ndarray))
         state_vector = StateVector(vector, nb_qubits=job.circuit.nb_qubits)
-        return Result(job, state_vector, 0, 0)
+        # The native Braket circuit already includes the global phase.
+        return Result(job, state_vector, 0, 0, g_phase_handling=False)
 
     elif job.job_type == JobType.SAMPLE:
         if TYPE_CHECKING:
@@ -834,24 +1103,31 @@ def extract_result(
             assert job.measure is not None
         exp_value = braket_result.values[0]
         return Result(job, exp_value, None, job.measure.shots)
+
     else:
         raise NotImplementedError(f"Job of type {job.job_type} not handled.")
 
 
-def get_result_from_aws_task_arn(task_arn: str) -> Result:
-    """Retrieves the result, described by the job_id in parameter, from the
-    remote QLM and converts it into an mpqp result.
+def get_result_from_aws_task_arn(task_arn: str, job: Optional[Job] = None) -> Result:
+    """Retrieve a remote Braket task and convert its result to MPQP.
 
     If the job is still running, we wait (blocking) until it is DONE.
 
     Args:
-        task_arn: Arn of the remote aws task.
+        task_arn: ARN of the remote AWS task.
+        job: Original MPQP job. Required for observable tasks created by
+            :func:`~mpqp.execution.runner.run`, to restore observable coefficients
+            and combine their expectation values.
 
     Raises:
         AWSBraketRemoteExecutionError: When the status of the task is unknown.
+        ValueError: If an observable task requires its original MPQP job.
+        NotImplementedError: If retrieving results for a circuit binding.
     """
     from braket.aws import AwsQuantumTask
+    from braket.ir.openqasm import Program
     from braket.tasks import GateModelQuantumTaskResult
+    from braket.tasks.program_set_quantum_task_result import ProgramSetQuantumTaskResult
 
     task: QuantumTask = AwsQuantumTask(task_arn)
     # catch an error if the id is not correct (wrong ID, wrong region, ...) ?
@@ -862,17 +1138,59 @@ def get_result_from_aws_task_arn(task_arn: str) -> Result:
         raise AWSBraketRemoteExecutionError(f"Job status: {status}")
     elif status in ["CREATED", "QUEUED", "RUNNING", "COMPLETED"]:  #
         result = task.result()
-        if TYPE_CHECKING:
-            assert isinstance(result, GateModelQuantumTaskResult)
+        if not isinstance(
+            result, (GateModelQuantumTaskResult, ProgramSetQuantumTaskResult)
+        ):
+            raise AWSBraketRemoteExecutionError(
+                "Braket did not return a gate-model or program-set result."
+            )
     else:
         raise AWSBraketRemoteExecutionError(
             f"Unknown status {status} for the task {task_arn}"
         )
 
-    device_arn = task.metadata()["deviceArn"]
+    metadata = task.metadata()
+    device_arn = metadata["deviceArn"]
     device = AWSDevice.from_arn(device_arn)
 
-    return extract_result(result, None, device)
+    if isinstance(result, ProgramSetQuantumTaskResult):
+        parsed_result = _extract_braket_program_set_observables(result, job)
+    else:
+        action = result.additional_metadata.action
+        if isinstance(action, Program) and action.source.startswith(
+            _EXACT_OBSERVABLE_MARKER
+        ):
+            if (
+                job is None
+                or job.job_type != JobType.OBSERVABLE
+                or not isinstance(job.measure, ExpectationMeasure)
+                or job.measure.shots != 0
+            ):
+                raise ValueError(
+                    "Retrieving an exact Braket observable result requires the "
+                    "original MPQP `Job`."
+                )
+            from copy import deepcopy
+
+            from braket.circuits import Circuit
+
+            assert isinstance(job.circuit, QCircuit)
+            original_circuit = job.circuit.transpiled_circuit.get(job.device)
+            result_circuit = (
+                deepcopy(original_circuit)
+                if isinstance(original_circuit, Circuit)
+                else Circuit()
+            )
+            parsed_result = _extract_exact_braket_observables(
+                result,
+                job,
+                _prepare_exact_braket_observables(job.measure, result_circuit),
+            )
+        else:
+            parsed_result = extract_result(result, None, device)
+    parsed_result.job.id = task_arn
+    parsed_result.job.status = JobStatus.DONE
+    return parsed_result
 
 
 def estimate_cost_single_job(
