@@ -1,9 +1,15 @@
 from getpass import getpass
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from termcolor import colored
 
-from mpqp.environment.env_manager import get_env_variable, save_env_variable
+from mpqp.environment.env_manager import (
+    get_env_variable,
+    is_session_env_variable,
+    remove_session_env_variable,
+    save_env_variable,
+    set_session_env_variable,
+)
 from mpqp.execution.devices import IBMDevice
 from mpqp.tools.errors import IBMRemoteExecutionError
 
@@ -18,8 +24,17 @@ Runtime_Service: dict[Optional[str], "QiskitRuntimeService"] = {}
 """Dictionary regrouping QiskitRuntimeServices related to specific instances (key)."""
 
 
-def config_ibm_account(token: str, channel: str, instance: Optional[str] = None):
-    """Configure and save locally IBM Quantum account's information.
+def config_ibm_account(
+    token: str,
+    channel: str = "ibm_quantum_platform",
+    instance: Optional[str] = None,
+    *,
+    persist: bool = True,
+    check: bool = True,
+    overwrite: bool = True,
+) -> None:
+    """Configure IBM Quantum account's information, saved locally or kept in
+    memory only.
 
     Args:
         token: IBM Quantum API token (API key).
@@ -27,33 +42,71 @@ def config_ibm_account(token: str, channel: str, instance: Optional[str] = None)
         instance: This is an optional parameter to specify the CRN  or service name.
                 If set, it will define a default instance for service instantiation,
                 if not set, the service will fetch all instances accessible within the account.
+        persist: If ``False``, nothing is written on disk and the account is
+            only valid for the current Python session.
+        check: If ``True``, the credentials are tested before anything is
+            written, and the configuration is left untouched if they are refused.
+        overwrite: If ``False``, an already configured account is not replaced.
+
     Raises:
-        IBMRemoteExecutionError: If the account could not be saved.
+        IBMRemoteExecutionError: If the account is already configured and
+            ``overwrite`` is ``False``, if the credentials are refused, or if the
+            account could not be saved.
+
+    Example:
+        >>> config_ibm_account("my-api-key", persist=False)
     """
     from qiskit_ibm_runtime import QiskitRuntimeService
 
+    token = token.strip()
     channel = channel.strip()
-
-    try:
-        QiskitRuntimeService.save_account(
-            channel=channel,  # pyright: ignore[reportArgumentType]
-            token=token.strip(),
-            instance=instance,
-            overwrite=True,
-            set_as_default=True,
-        )
-        save_env_variable("IBM_CONFIGURED", "True")
-        save_env_variable("IBM_TOKEN", token.strip())
-        save_env_variable("IBM_CHANNEL", channel)
-        save_env_variable("IBM_INSTANCE", instance if instance is not None else "")
-        global Runtime_Service
-        Runtime_Service = {}
-    except Exception as err:
-        # if an error occurred, we put False in the mpqp config file
-        save_env_variable("IBM_CONFIGURED", "False")
+    if not overwrite and get_env_variable("IBM_CONFIGURED") == "True":
         raise IBMRemoteExecutionError(
-            "Error when saving the account.\nTrace: " + str(err)
+            "An IBM account is already configured and overwrite is disabled."
         )
+
+    service = None
+    if check:
+        try:
+            service = QiskitRuntimeService(
+                channel=channel,  # pyright: ignore[reportArgumentType]
+                token=token,
+                instance=instance,
+            )
+        except Exception as err:
+            raise IBMRemoteExecutionError(
+                "Error when checking the account.\nTrace: " + str(err)
+            )
+
+    keys = {
+        "IBM_TOKEN": token,
+        "IBM_CHANNEL": channel,
+        "IBM_INSTANCE": instance if instance is not None else "",
+        "IBM_CONFIGURED": "True",
+    }
+    Runtime_Service.clear()
+    if persist:
+        for key in keys:
+            remove_session_env_variable(key)
+        try:
+            QiskitRuntimeService.save_account(
+                channel=channel,  # pyright: ignore[reportArgumentType]
+                token=token,
+                instance=instance,
+                overwrite=True,
+                set_as_default=True,
+            )
+        except Exception as err:
+            raise IBMRemoteExecutionError(
+                "Error when saving the account.\nTrace: " + str(err)
+            )
+        for key, value in keys.items():
+            save_env_variable(key, value)
+    else:
+        for key, value in keys.items():
+            set_session_env_variable(key, value)
+        if service is not None:
+            Runtime_Service[None] = service
 
 
 def setup_ibm_account():
@@ -109,20 +162,13 @@ def setup_ibm_account():
     if instance == "":
         instance = None
 
-    old_token = get_env_variable("IBM_TOKEN")
-    old_channel = get_env_variable("IBM_CHANNEL")
-    old_instance = get_env_variable("IBM_INSTANCE") or None
-
-    config_ibm_account(token, channel, instance)
-    if test_connection():
-        return "IBMQ account correctly configured", []
-    else:
-        if was_configured:
-            config_ibm_account(old_token, old_channel, old_instance)
-        else:
-            save_env_variable("IBM_CONFIGURED", "False")
+    try:
+        config_ibm_account(token, channel, instance)
+    except IBMRemoteExecutionError as err:
+        print(colored(str(err), "red"))
         getpass("Press 'Enter' to continue")
         return "", []
+    return "IBMQ account correctly configured", []
 
 
 def test_connection() -> bool:
@@ -134,7 +180,6 @@ def test_connection() -> bool:
     from qiskit_ibm_runtime import QiskitRuntimeService
     from qiskit_ibm_runtime.exceptions import IBMNotAuthorizedError
 
-    global Runtime_Service
     try:
         Runtime_Service[None] = QiskitRuntimeService()
     except IBMNotAuthorizedError as err:
@@ -169,14 +214,22 @@ def get_QiskitRuntimeService(instance: Optional[str] = None) -> "QiskitRuntimeSe
     """
     from qiskit_ibm_runtime import QiskitRuntimeService
 
-    global Runtime_Service
     if instance not in Runtime_Service:
         if get_env_variable("IBM_CONFIGURED") == "False":
             raise IBMRemoteExecutionError(
                 "Error when instantiating QiskitRuntimeService. No IBM account configured."
             )
         try:
-            Runtime_Service[instance] = QiskitRuntimeService(instance=instance)
+            if is_session_env_variable("IBM_TOKEN"):
+                Runtime_Service[instance] = QiskitRuntimeService(
+                    channel=get_env_variable(  # pyright: ignore[reportArgumentType]
+                        "IBM_CHANNEL"
+                    ),
+                    token=get_env_variable("IBM_TOKEN"),
+                    instance=instance or get_env_variable("IBM_INSTANCE") or None,
+                )
+            else:
+                Runtime_Service[instance] = QiskitRuntimeService(instance=instance)
         except Exception as err:
             raise IBMRemoteExecutionError(
                 "Error when instantiating QiskitRuntimeService (probably wrong token saved "
@@ -211,36 +264,27 @@ def get_active_account_info() -> str:
     Verify: {account["verify"]}"""
 
 
-def delete_ibm_account():
-    """Delete the locally stored IBM Quantum account configuration."""
+def delete_ibm_account() -> tuple[str, list[Any]]:
+    """Delete the IBM Quantum account configuration, locally stored or in
+    memory. Does nothing if no account is configured."""
     from qiskit_ibm_runtime import QiskitRuntimeService
 
-    global Runtime_Service
+    if get_env_variable("IBM_CONFIGURED") != "True":
+        return "IBM account is not configured.", []
 
-    decision = input(
-        colored(
-            "This will delete the local IBM Quantum configuration. Continue? [y/N] ",
-            "yellow",
-        )
-    )
-    if decision.lower().strip() != "y":
-        return "Canceled.", []
+    keys = ("IBM_TOKEN", "IBM_CHANNEL", "IBM_INSTANCE", "IBM_CONFIGURED")
+    for key in keys:
+        remove_session_env_variable(key)
+    Runtime_Service.clear()
 
-    try:
-        QiskitRuntimeService.delete_account()
-    except Exception:
-        pass
-
-    save_env_variable("IBM_CONFIGURED", "False")
-    save_env_variable("IBM_TOKEN", "")
-    save_env_variable("IBM_CHANNEL", "")
-    save_env_variable("IBM_INSTANCE", "")
-
-    Runtime_Service = {}
-
-    print(colored("IBM Quantum account deleted.", "green"))
-    input("Press 'Enter' to continue")
-
+    if get_env_variable("IBM_CONFIGURED") == "True":
+        try:
+            QiskitRuntimeService.delete_account()
+        except Exception:
+            pass
+        save_env_variable("IBM_CONFIGURED", "False")
+        for key in keys[:3]:
+            save_env_variable(key, "")
     return "IBM account deleted", []
 
 

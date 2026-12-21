@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -46,14 +46,25 @@ def isolated_mpqp_files(database: Path | None = None) -> Generator[Path, None, N
             XDG_DATA_HOME=str(home / ".local" / "share"),
             AWS_EC2_METADATA_DISABLED="true",
         )
-        with (
-            patch.dict(os.environ, environment, clear=True),
-            patch.object(mpqp_environment, "MPQP_ENV", config),
-            patch.object(env_manager, "MPQP_ENV", config),
-            patch.object(qlm_connection, "MPQP_ENV", config),
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, environment, clear=True))
+            stack.enter_context(patch.object(mpqp_environment, "MPQP_ENV", config))
+            stack.enter_context(patch.object(env_manager, "MPQP_ENV", config))
+            stack.enter_context(patch.object(qlm_connection, "MPQP_ENV", config))
+            session_env = getattr(env_manager, "_session_env", None)
+            if session_env is not None:
+                stack.enter_context(patch.dict(session_env, clear=True))
             if database is not None:
                 test_database = config.parent / "result_storage.db"
                 copyfile(database, test_database)
                 env_manager.save_env_variable("DB_PATH", str(test_database))
             yield home
+
+
+def snapshot_files(root: Path) -> dict[str, bytes]:
+    """Map every file below ``root`` to its content."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
