@@ -976,26 +976,6 @@ def run(
     return BatchResult(results)
 
 
-@overload
-def submit(
-    circuit: QCircuit,
-    device: AvailableDevice,
-    values: Optional[BindingParameters] = None,
-    provider_params: Optional[ProviderParams] = None,
-    mode: ExecutionMode = ExecutionMode.JOB,
-) -> tuple[str | list[str], Job]: ...
-
-
-@overload
-def submit(
-    circuit: CircuitBinding,
-    device: QUANTINUUMDevice,
-    values: None = None,
-    provider_params: Optional[QuantinuumParams] = None,
-    mode: ExecutionMode = ExecutionMode.JOB,
-) -> tuple[str, Job]: ...
-
-
 def submit(
     circuit: QCircuit | CircuitBinding,
     device: AvailableDevice,
