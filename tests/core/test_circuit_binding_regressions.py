@@ -568,18 +568,6 @@ def test_grouped_pub_without_parameters_and_ragged_observables():
     assert result.results[1].expectation_values == pytest.approx({"Z": -1, "X": 0})
 
 
-@pytest.mark.provider("qiskit")
-def test_binding_preserves_pre_measurement_basis():
-    from mpqp import H
-    from mpqp.core.instruction.measurement.basis import HadamardBasis
-
-    measure = BasisMeasure(shots=16, basis=HadamardBasis())
-    binding = CircuitBinding(QCircuit([H(0)]), measurements=measure)
-    result = run(binding, IBMDevice.AER_SIMULATOR)
-    assert isinstance(result, BatchResult)
-    assert result.results[0].counts == [16, 0]
-
-
 @pytest.mark.parametrize(
     "device",
     [

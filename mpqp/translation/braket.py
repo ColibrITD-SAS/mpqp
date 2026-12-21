@@ -174,7 +174,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         └───┘
             T  : │  0  │  1  │
         """
-        from mpqp.core.circuit import QCircuit
         from mpqp.core.instruction import (
             Barrier,
             BasisMeasure,
@@ -212,19 +211,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                 *(inst.connections() for inst in instructions if isinstance(inst, Gate))
             )
             if len(used_qubits) != circuit.nb_qubits:
-                from copy import deepcopy
-
                 from mpqp.gates import Id
 
-                circuit = QCircuit(
-                    [
-                        Id(qubit)
-                        for qubit in range(circuit.nb_qubits)
-                        if qubit not in used_qubits
-                    ],
-                    nb_qubits=circuit.nb_qubits,
-                ) + deepcopy(circuit)
-                instructions = circuit.with_measurement(deep_copy=False)
+                for qubit in range(circuit.nb_qubits):
+                    if qubit not in used_qubits:
+                        braket_circuit.add(Id(qubit).to_other_language(Language.BRAKET))
 
         for instruction in instructions:
             targets = [target for target in instruction.targets]
@@ -236,7 +227,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         bracket_pre_measure = pre_measure.to_other_language(
                             Language.BRAKET
                         )
-                        print(targets)
                         braket_circuit.add(bracket_pre_measure)
                 if not skip_measurements:
                     if isinstance(instruction, BasisMeasure) and instruction.shots != 0:

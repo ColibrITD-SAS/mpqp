@@ -319,7 +319,7 @@ def run_cirq_observable(
 def _get_ionq_result(ionq_job: IonQJob, job: Job) -> CirqResult:
     """Retrieve exactly one IonQ result, accepting scalar and list responses."""
     results = ionq_job.results()
-    if isinstance(results, list):
+    if isinstance(results, list):  # pyright: ignore[reportUnnecessaryIsInstance]
         if len(results) != 1:
             job.status = JobStatus.ERROR
             raise NotImplementedError(
