@@ -197,6 +197,8 @@ def build_pauli_grouping_result(
         obs_name = obs.label
         if obs_name is None:
             obs_name = f"observable_{i}"
+        if len(string.monomials) == 1 and variance is not None:
+            variance = list(variance.values())[0]
         results.update({obs_name: local})
         errors.update({obs_name: variance if variance is not None else None})
     job.status = JobStatus.DONE

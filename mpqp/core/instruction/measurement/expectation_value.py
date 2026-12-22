@@ -661,10 +661,6 @@ class ExpectationMeasure(Measure):
         """Returns a list of all of the non repeating monomials present in the
         observables of the measure.
 
-        Args:
-            measure: The expectation measure from which we want to extract the
-                monomials.
-
         Returns:
             All the monomials in the measure.
         """

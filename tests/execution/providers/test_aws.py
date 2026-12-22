@@ -62,10 +62,11 @@ def test_grouped_sampling_preserves_unknown_variance(observables: list[Observabl
     )
 
     assert result.error is not None
-    if len(observables) != 1:
-        assert not isinstance(result.error, float | int)
-        for key in result.error.keys():
-            assert result.error[key] is not None
+    if len(observables) == 1:
+        assert isinstance(result.error, float | int)
+    else:
+        assert isinstance(result.error, dict)
+        assert all(error is not None for error in result.error.values())
 
 
 @pytest.mark.provider("braket")

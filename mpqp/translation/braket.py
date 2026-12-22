@@ -75,9 +75,6 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         """True if the entry is part of a grouped Pauli measurement, False otherwise."""
         optimized: bool = False
 
-        """Index of the Pauli group in the measurement's grouping, if optimized."""
-        group_index: Optional[int] = None
-
         """If optimized, store the eigenvalues of the Pauli monomials used to compute the expectation value."""
         eigenvalues: Optional[list[dict[str, npt.NDArray[np.int8]]]] = field(
             default_factory=list
@@ -344,8 +341,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
 
         Returns:
             Ordered observable translation information suitable for a
-            Braket ``CircuitBinding``. Repeated calls for the same
-            measurement instance reuse the cached translation.
+            Braket ``CircuitBinding``.
 
         Warns:
             UserWarning: If an observable matrix must first be converted
@@ -371,6 +367,17 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             lengths.append(len(observable.pauli_string.monomials))
 
         translation_info = (flatten_translation, lengths)
+        return translation_info
+
+    def _cached_observable_translation_info(
+        measure: ExpectationMeasure,
+        cache: dict[int, tuple[list["BraketObservable"], list[int]]],
+    ) -> tuple[list["BraketObservable"], list[int]]:
+        """Translate one measurement at most once during a binding conversion."""
+        translation_info = cache.get(id(measure))
+        if translation_info is None:
+            translation_info = observable_translation_info(measure)
+            cache[id(measure)] = translation_info
         return translation_info
 
     def optimize_programset_executions(
@@ -548,7 +555,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             binding, device
         )
         eigenvalues_cache: dict[str, dict[str, npt.NDArray[np.int8]]] = {}
-        # grouped_entries: "OrderedDict[tuple[Any, ...], dict[str, Any]]" = OrderedDict()
+        observable_cache: dict[int, tuple[list[BraketObservable], list[int]]] = {}
         entries: list[Any] = []
         entry_contexts: list[ProgramSetContext] = []
         for circuit, values, measurement in executions:
@@ -600,9 +607,10 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                         )
                     )
                 else:
-                    braket_obs, executable_spans = observable_translation_info(
-                        measurement
+                    translation_info = _cached_observable_translation_info(
+                        measurement, observable_cache
                     )
+                    braket_obs, executable_spans = translation_info
                     result_index = [
                         ((len(entries), i)) for i in range(sum(executable_spans))
                     ]

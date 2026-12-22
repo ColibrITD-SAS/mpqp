@@ -19,7 +19,6 @@ from mpqp import (
     Ry,
     S,
     T,
-    pZ,
     run,
 )
 from mpqp.measures import pX, pZ
@@ -50,10 +49,8 @@ def test_single_observable_reports_standard_error(shots: int, optimized: bool):
     # For Pauli outcomes +/-1, the unbiased variance of the sample mean is
     # (1 - mean**2) / (shots - 1). The standard error is its square root.
     expected_error = 0.0 if shots == 0 else np.sqrt((1 - mean**2) / (shots - 1))
-    if isinstance(result.error, dict):
-        assert list(result.error.values()) == pytest.approx([expected_error])
-    else:
-        assert result.error == pytest.approx(expected_error)
+    assert isinstance(result.error, float | int)
+    assert result.error == pytest.approx(expected_error)
     assert result.shots == shots
 
 

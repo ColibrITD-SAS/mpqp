@@ -1,6 +1,8 @@
+from math import cos, sin
+from unittest.mock import patch
+
 import numpy as np
 import numpy.typing as npt
-from math import cos, sin
 import pytest
 from sympy import Symbol
 
@@ -27,6 +29,30 @@ o = [
     ExpectationMeasure([Observable(pZ)], optimize_measurement=False, shots=100),
     ExpectationMeasure([Observable(pX - pZ)], optimize_measurement=False, shots=100),
 ]
+
+
+@pytest.mark.provider("braket")
+def test_native_observable_translation_is_cached_across_parameter_rows():
+    from mpqp.translation.braket import (
+        _cached_observable_translation_info,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    measurement = ExpectationMeasure(
+        Observable(pZ), optimize_measurement=False, shots=100
+    )
+    cache = {}
+    translation_info = ([], [1])
+
+    with patch(
+        "mpqp.translation.braket.observable_translation_info",
+        return_value=translation_info,
+    ) as translate:
+        first = _cached_observable_translation_info(measurement, cache)
+        second = _cached_observable_translation_info(measurement, cache)
+
+    assert first is translation_info
+    assert second is translation_info
+    translate.assert_called_once_with(measurement)
 
 
 @pytest.mark.provider("braket")
