@@ -577,6 +577,11 @@ class CircuitBinding:
             >>> measure = ExpectationMeasure(Observable(pZ))
             >>> CircuitBinding(inner, measurements=measure).all_measurement_optimized
             True
+            >>> measure.optimize_measurement = False
+            >>> CircuitBinding(inner, measurements=measure).all_measurement_optimized
+            False
+            >>> CircuitBinding(QCircuit(1)).all_measurement_optimized
+            False
 
         Note:
             The cost grows with the number of circuits, nested bindings, and

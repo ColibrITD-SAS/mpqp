@@ -664,20 +664,19 @@ class ExpectationMeasure(Measure):
         Returns:
             All the monomials in the measure.
         """
-        monomials: list[PauliStringMonomial] = []
+        monomials: set[PauliStringMonomial] = set()
         if any(not obs.is_pauli_set for obs in self.observables):
             from warnings import warn
 
             warn(
-                "The observable has not a set Pauli String, the inputted matrix"
-                " is going to be converted into a Pauli String, this may lead "
-                "to low performances."
+                "On Observable has not been defined using a PauliString, therefore"
+                " the hermitian matrix or diagonal coefficients will require translation "
+                "which can affect performance."
             )
         for obs in self.observables:
             for monom in obs.pauli_string.monomials:
-                if all(monom.name != m.name for m in monomials):
-                    monomials.append(monom)
-        return monomials
+                monomials.add(monom)
+        return list(monomials)
 
     def get_pauli_grouping(self) -> list[list[PauliStringMonomial]]:
         """Return the grouped monomials of the Pauli string of the observable.
