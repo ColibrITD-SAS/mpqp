@@ -46,7 +46,7 @@ from mpqp.local_storage.queries import (
 )
 from mpqp.local_storage.save import insert_jobs, insert_results
 from mpqp.local_storage.setup import DictDB, setup_local_storage
-from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._mpqp_files import isolated_mpqp_files
 
 pytestmark = pytest.mark.skipif(
     "--long-local" not in sys.argv and "--long" not in sys.argv,
@@ -57,30 +57,21 @@ pytestmark = pytest.mark.skipif(
 def create_test_local_storage(
     database: Path, providers: list[str] | None = None
 ) -> None:
-    if providers is None:
-        providers = ["all"]
-    devices = []
-    if len(providers) == 0:
-        devices = [
-            IBMDevice.AER_SIMULATOR
-        ]  # AER_SIMULATOR is always available, so we can be sure that the tests will run even if no provider is selected
+    device_map = {
+        "cirq": GOOGLEDevice.CIRQ_LOCAL_SIMULATOR,
+        "qiskit": IBMDevice.AER_SIMULATOR,
+        "braket": AWSDevice.BRAKET_LOCAL_SIMULATOR,
+        "myqlm": ATOSDevice.MYQLM_CLINALG,
+    }
+    if providers is None or "all" in providers:
+        devices = list(device_map.values())
     else:
-        device_map = {
-            "cirq": GOOGLEDevice.CIRQ_LOCAL_SIMULATOR,
-            "qiskit": IBMDevice.AER_SIMULATOR,
-            "braket": AWSDevice.BRAKET_LOCAL_SIMULATOR,
-            "myqlm": ATOSDevice.MYQLM_CLINALG,
-        }
-        for provider in providers:
-            if provider == "all":
-                devices = list(device_map.values())
-                break
-            if provider == "azure":
-                continue
-            if provider in device_map:
-                devices.append(device_map[provider])
-            else:
-                raise ValueError(f"Unknown provider: {provider}")
+        devices = [
+            device_map[provider] for provider in providers if provider in device_map
+        ]
+        if len(devices) == 0:
+            # Provider selection filters tests. Aer can seed storage for any selection.
+            devices = [IBMDevice.AER_SIMULATOR]
 
     with isolated_mpqp_files():
         setup_local_storage(str(database))
@@ -129,8 +120,8 @@ def mock_local_storage_jobs() -> list[dict[str, DictDB | Job]]:
 
 
 @pytest.fixture(autouse=True)
-def isolated_storage(request: pytest.FixtureRequest) -> Iterator[None]:
-    with isolated_mpqp_files(request.config.stash[STORAGE_SEED]):
+def isolated_storage(storage_seed: Path) -> Iterator[None]:
+    with isolated_mpqp_files(storage_seed):
         yield
 
 

@@ -70,8 +70,8 @@ def test_isolated_mpqp_files_restore_config_and_storage(
     assert os.environ["DB_PATH"] == str(personal_database)
 
 
-@pytest.mark.parametrize("long_local", [False, True])
-def test_local_pytest_uses_temporary_files(tmp_path: Path, long_local: bool):
+@pytest.mark.parametrize("providers", [None, "qiskit", "quantinuum"])
+def test_local_pytest_uses_temporary_files(tmp_path: Path, providers: str | None):
     root = Path(__file__).resolve().parents[1]
     shutil.copyfile(root / "conftest.py", tmp_path / "conftest.py")
     personal_home = tmp_path / "personal"
@@ -88,7 +88,23 @@ def test_local_pytest_uses_temporary_files(tmp_path: Path, long_local: bool):
         """from pathlib import Path
 
 from mpqp.environment import env_manager
-from tests._mpqp_files import STORAGE_SEED
+from tests.local_storage import test_local_storage
+
+
+original_seed = test_local_storage.create_test_local_storage
+seeded = []
+
+
+def track_seed(database, providers):
+    seeded.append(database)
+    original_seed(database, providers)
+
+
+test_local_storage.create_test_local_storage = track_seed
+
+
+def test_seed_is_lazy():
+    assert seeded == []
 
 
 def test_probe(request):
@@ -99,15 +115,19 @@ def test_probe(request):
     env_manager.save_env_variable("IBM_TOKEN", "temporary-token")
     Path("active_home.txt").write_text(str(home), encoding="utf-8")
     if not request.config.getoption("--long-local"):
-        seed = request.config.stash[STORAGE_SEED]
+        aer_seed = request.config.pluginmanager.get_plugin("mpqp-aer-seed")
+        test_stream = aer_seed.random.getstate()
+        seed = request.getfixturevalue("storage_seed")
         assert seed.is_file()
+        assert seeded == [seed]
+        assert aer_seed.random.getstate() == test_stream
         Path("active_seed.txt").write_text(str(seed), encoding="utf-8")
 """,
         encoding="utf-8",
     )
     command = [sys.executable, "-m", "pytest", "-q", "test_probe.py"]
-    if long_local:
-        command.extend(["--long-local", "--providers", "qiskit"])
+    if providers is not None:
+        command.extend(["--long-local", "--seed", "351", "--providers", providers])
     run = subprocess.run(
         command,
         cwd=tmp_path,
@@ -128,5 +148,5 @@ def test_probe(request):
     assert personal_config.read_bytes() == original_config
     assert list(personal_config.parent.iterdir()) == [personal_config]
     assert checkout_database.read_bytes() == b"checkout database sentinel"
-    if long_local:
+    if providers is not None:
         assert not Path(active_seed_file.read_text(encoding="utf-8")).exists()

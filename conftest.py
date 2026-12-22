@@ -1,4 +1,5 @@
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -6,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from numpy.random import randint
 
-from tests._aer_seed import configure_aer_seed
-from tests._mpqp_files import STORAGE_SEED, isolated_mpqp_files
+from tests._aer_seed import AerSeedPlugin, configure_aer_seed
+from tests._mpqp_files import isolated_mpqp_files
 from tests._numpy_seed import rng_with_fallback
 
 
@@ -52,28 +53,24 @@ def pytest_configure(config: Any):
 
     configure_aer_seed(config)
 
-    if (
-        not config.getoption("--long")
-        or not config.getoption("--long-costly")
-        or not config.getoption("--long-local")
-    ):
-        from tests.local_storage.test_local_storage import create_test_local_storage
 
-        providers = config.getoption("--providers")
-        if TYPE_CHECKING:
-            assert isinstance(providers, list) or isinstance(providers, type(None))
-        if providers is None:
-            providers = ["all"]
-        elif not providers:
-            providers = []
+@pytest.fixture(scope="session")
+def storage_seed(pytestconfig: pytest.Config) -> Iterator[Path]:
+    """Create a seed database only when a test needs one."""
+    from tests.local_storage.test_local_storage import create_test_local_storage
 
-        print("Creating local storage for tests")
-        seed_directory = files.enter_context(
-            TemporaryDirectory(prefix="mpqp-storage-seed-")
-        )
+    providers = pytestconfig.getoption("--providers")
+    aer_seed = pytestconfig.pluginmanager.get_plugin("mpqp-aer-seed")
+    seed_scope = (
+        aer_seed.database_setup()
+        if isinstance(aer_seed, AerSeedPlugin)
+        else nullcontext()
+    )
+    with TemporaryDirectory(prefix="mpqp-storage-seed-") as seed_directory:
         database = Path(seed_directory) / "results.db"
-        create_test_local_storage(database, providers)
-        config.stash[STORAGE_SEED] = database
+        with seed_scope:
+            create_test_local_storage(database, providers)
+        yield database
 
 
 @pytest.fixture(autouse=True)
