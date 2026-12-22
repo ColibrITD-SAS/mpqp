@@ -1,3 +1,6 @@
+from decimal import Decimal
+from operator import sub
+
 import pytest
 
 from mpqp.execution.vqa.qubo import *
@@ -216,7 +219,6 @@ def test_Qubo_addition(operand1: Qubo, operand2: Qubo, expected: Qubo):
     "operand1, operand2, expected",
     [
         (x0, x1, x0 - x1),
-        (1, x0, 1 - x0),
         (x0, 1, x0 - 1),
         (x0, 0, x0),
         (0, x0, -x0),
@@ -239,6 +241,30 @@ def test_Qubo_subtraction(operand1: Qubo, operand2: Qubo, expected: Qubo):
         subtraction.simplify().to_cost_hamiltonian().matrix,
         expected.simplify().to_cost_hamiltonian().matrix,
     )
+
+
+@pytest.mark.parametrize("constant", [3, -1.5])
+def test_Qubo_reflected_subtraction(constant: int | float):
+    variable = QuboAtom('x')
+    subtraction = constant - variable
+    assignments = (False, True)
+    expected = [constant - int(value) for value in assignments]
+
+    assert [subtraction.evaluate({'x': value}) for value in assignments] == expected
+    diagonal = subtraction.to_cost_hamiltonian().diagonal_elements
+    assert diagonal == pytest.approx(expected)
+    assert [variable.evaluate({'x': value}) for value in assignments] == [0, 1]
+
+
+def test_Qubo_reflected_subtraction_preserves_grouping_in_str():
+    assert str(3 - (x + y)) == "3-(x+y)"
+    assert str(3 - (x - y)) == "3-(x-y)"
+
+
+@pytest.mark.parametrize("unsupported", ["3", Decimal("3")])
+def test_Qubo_reflected_subtraction_rejects_unsupported_operand(unsupported: object):
+    with pytest.raises(TypeError):
+        sub(unsupported, x)
 
 
 @pytest.mark.parametrize(

@@ -132,22 +132,23 @@ class StateVector:
         }
 
     def to_sample_list(self) -> list[Sample]:
-        """
-        Converts the StateVector object into a list of Samples. This allows
-        to quickly have a binary representation of the basis states composing
-        a StateVector.
+        """Convert the state vector into a list of possible measurement outcomes.
 
-        Note that the samples will be instantiated with probabilities, so
-        we cannot come back after that to the StateVector amplitudes.
+        Each sample contains the binary basis state and its probability.
+        Amplitudes are not preserved, so the original state vector cannot be
+        reconstructed from the samples.
 
         Returns:
-            A list of Samples representing the possible measurement outcomes
-            of the state represented by this StateVector.
+            A sample for each basis state with a nonzero probability.
 
         Example:
-            >>> state_vector = StateVector(np.array([1, 0, 0, -1])/np.sqrt(2), 2)  # doctest: +ELLIPSIS
-            >>> state_vector.to_sample_list()  # doctest: +ELLIPSIS
-            [Sample(2, index=0, count=None, probability=...), Sample(2, index=3, count=None, probability=...)]
+            >>> state_vector = StateVector(np.array([1, 1, 1, -1]) / 2, 2)
+            >>> samples = state_vector.to_sample_list()
+            >>> samples  # doctest: +NORMALIZE_WHITESPACE
+            [Sample(2, index=0, count=None, probability=0.25),
+             Sample(2, index=1, count=None, probability=0.25),
+             Sample(2, index=2, count=None, probability=0.25),
+             Sample(2, index=3, count=None, probability=0.25)]
 
         """
         return [
@@ -262,7 +263,13 @@ class Sample:
         )
 
     def __repr__(self):
-        return f"Sample({self.nb_qubits}, index={self.index}, count={self.count}, probability={self.probability})"
+        probability = (
+            repr(float(self.probability)) if self.probability is not None else None
+        )
+        return (
+            f"Sample({self.nb_qubits}, index={self.index}, count={self.count}, "
+            f"probability={probability})"
+        )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Sample):
@@ -734,26 +741,26 @@ class Result:
         Example:
             >>> for result in Result.load_all(): # doctest: +ELLIPSIS
             ...     print(repr(result))
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG), [Sample(...), Sample(...)], ..., 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG), [Sample(...), Sample(...)], ..., 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG), [Sample(...), Sample(...)], ..., 1024)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), StateVector([1, 0, 0, 0]), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], ..., 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], ..., 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], ..., 1024)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), StateVector([1, 0, 0, 0]), 0, 0)
 
         """
         from mpqp.local_storage.load import get_all_results
@@ -771,7 +778,7 @@ class Result:
 
         Example:
             >>> Result.load_by_local_id(1) # doctest: +ELLIPSIS
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
 
         """
         from mpqp.local_storage.load import get_results_with_id
@@ -790,8 +797,8 @@ class Result:
         Example:
             >>> for result in Result.load_by_local_job_id(1): # doctest: +ELLIPSIS
             ...     print(repr(result))
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
 
         """
         from mpqp.local_storage.load import get_results_with_job_id
@@ -811,8 +818,8 @@ class Result:
             ... ), StateVector([1, 0, 0, 0]), 0, 0)
             >>> for result in result.load_similar(): # doctest: +ELLIPSIS
             ...     print(repr(result))
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR), StateVector(...), 0, 0)
-            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR), StateVector(...), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), StateVector(...), 0, 0)
+            Result(Job(JobType.STATE_VECTOR, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), StateVector(...), 0, 0)
         """
         from mpqp.local_storage.load import get_results_with_result
 
@@ -842,17 +849,17 @@ class Result:
         Example:
             >>> for result in Result.load_all(): # doctest: +ELLIPSIS
             ...     print(repr(result))
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG), [Sample(...), Sample(...)], ..., 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], ..., 1024)
             ...
             >>> Result.delete_by_local_id(1)
             >>> for result in Result.load_all(): # doctest: +ELLIPSIS
             ...     print(repr(result))
-            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
-            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG), [Sample(...), Sample(...)], ..., 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), IBMDevice.AER_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), AWSDevice.BRAKET_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)
+            Result(Job(JobType.SAMPLE, QCircuit(...), ATOSDevice.MYQLM_CLINALG, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], ..., 1024)
             ...
 
         """
@@ -1195,8 +1202,8 @@ class BatchResult:
             result_ids: List of local id of the result you need.
 
         Example:
-            >>> Result.load_by_local_id(1) # doctest: +ELLIPSIS
-            Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR), [Sample(...), Sample(...)], None, 1024)
+            >>> BatchResult.load_by_local_ids([1]) # doctest: +ELLIPSIS
+            BatchResult([Result(Job(JobType.SAMPLE, QCircuit(...), GOOGLEDevice.CIRQ_LOCAL_SIMULATOR, mode=ExecutionMode.JOB), [Sample(...), Sample(...)], None, 1024)])
 
         """
         from mpqp.local_storage.load import get_results_with_id

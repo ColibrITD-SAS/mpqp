@@ -44,7 +44,13 @@ Provider integrations are available as optional extras:
 | Azure Quantum        | `pip install "mpqp[azure]"`      |
 | Eviden myQLM/Qaptiva | `pip install "mpqp[myqlm]"`      |
 | Quantinuum Nexus     | `pip install "mpqp[quantinuum]"` |
+| MIMIQ                | `pip install "mpqp[mimiq]"`      |
 | All providers        | `pip install "mpqp[all]"`        |
+
+The `mimiq` extra includes Exaqt for offline sampling and
+statevectors on Windows x86-64, Linux x86-64, and macOS Apple Silicon. It is
+included in `all`. Use `MIMIQDevice.LOCAL_STATEVECTOR` for local execution
+without an account.
 
 Extras can be combined, for example:
 
@@ -67,6 +73,7 @@ Python-version-specific constraints.
 | Azure Quantum        | 3.6.1                                                           | [provider](requirements_providers/azure.txt)                            |
 | myQLM/Qaptiva        | 1.12.4                                                          | [provider](requirements_providers/myqlm.txt)                            |
 | Quantinuum Nexus     | QNexus 0.49.0, pytket-qiskit 0.77.0                             | [provider](requirements_providers/quantinuum.txt)                       |
+| MIMIQ                | MimiqCircuits 0.32.0, Exaqt 0.6.0                               | [provider](requirements_providers/mimiq.txt)                            |
 
 </details>
 
@@ -80,9 +87,9 @@ To get started with MPQP, you can create a quantum circuit with a few gates, and
 run it against the backend of your choice:
 
 ```python
-from mpqp import BasisMeasure, CNOT, IBMDevice, QCircuit, X, run
+from mpqp import CNOT, H, IBMDevice, QCircuit, Rx, Y, run
 
-circuit = QCircuit([H(0), H(1), Rx(0,0), CNOT(1,2), Y(2)])
+circuit = QCircuit([H(0), H(1), Rx(0, 0), CNOT(1, 2), Y(2)])
 print(circuit)
 #      ┌───┐┌───────┐
 # q_0: ┤ H ├┤ Rx(0) ├─────
@@ -91,8 +98,8 @@ print(circuit)
 #      └───┘  ┌─┴─┐  ┌───┐
 # q_2: ───────┤ X ├──┤ Y ├
 #             └───┘  └───┘
-print(run(circuit, IBMDevice.AER_SIMULATOR_STATEVETOR))
-# Result: IBMDevice, AER_SIMULATOR_STATEVETOR
+print(run(circuit, IBMDevice.AER_SIMULATOR_STATEVECTOR))
+# Result: IBMDevice, AER_SIMULATOR_STATEVECTOR
 #   State vector: [0, 0.5j, -0.5j, 0, 0, 0.5j, -0.5j, 0]
 #   Probabilities: [0, 0.25, 0.25, 0, 0, 0.25, 0.25, 0]
 #   Number of qubits: 3
