@@ -1048,8 +1048,7 @@ def submit(
             raise ValueError("values must be specified in CircuitBinding")
         if not isinstance(device, QUANTINUUMDevice):
             raise NotImplementedError(
-                "CircuitBinding submission is currently only supported on "
-                "Quantinuum Nexus."
+                f"CircuitBinding submission is not supported on {device}."
             )
     elif values is None:
         values = {}

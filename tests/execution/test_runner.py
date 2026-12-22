@@ -23,7 +23,7 @@ from mpqp import (
     submit,
 )
 from mpqp.core.instruction.measurement import PauliString
-from mpqp.execution import adjust_measure
+from mpqp.execution import AvailableDevice, adjust_measure
 from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import Result, Sample
@@ -250,7 +250,10 @@ def test_submit_rejects_separate_values_for_circuit_binding():
         )
 
 
-def test_submit_rejects_circuit_binding_on_unsupported_device():
+@pytest.mark.parametrize("device", [IBMDevice.IBM_FEZ, AWSDevice.IQM_GARNET])
+def test_submit_rejects_circuit_binding_on_unsupported_device(
+    device: AvailableDevice,
+):
     binding = CircuitBinding(
         QCircuit([X(0)]),
         measurements=BasisMeasure(shots=10),
@@ -258,9 +261,8 @@ def test_submit_rejects_circuit_binding_on_unsupported_device():
 
     with pytest.raises(
         NotImplementedError,
-        match="currently only supported on Quantinuum Nexus",
-    ):
-        submit(  # pyright: ignore[reportCallIssue]
-            binding,
-            IBMDevice.IBM_FEZ,  # pyright: ignore[reportArgumentType]
-        )
+        match="CircuitBinding submission is not supported",
+    ) as excinfo:
+        submit(binding, device)
+
+    assert str(device) in str(excinfo.value)
