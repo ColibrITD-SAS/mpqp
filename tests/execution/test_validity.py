@@ -80,7 +80,7 @@ def _mark_known_provider_issue(
 ) -> None:
     # These gaps were reproduced on dev cf57c729 before the MIMIQ 2 changes.
     # Follow-ups: Aer/QLM controlled-Ry conversion; IBM/Cirq/Quantinuum
-    # measurement bit projection; QLM/TKET prepared symbolic conversion.
+    # measurement bit projection; QLM prepared symbolic conversion.
     # Strict XPASS makes a future provider fix require removing its marker.
     request.applymarker(
         pytest.mark.xfail(strict=True, reason=reason, raises=error_type)
@@ -95,12 +95,6 @@ def _mark_prepared_binding_issue(
             request,
             'QLM translation coerces symbolic gate parameters to float before prepared binding',
             TypeError,
-        )
-    elif device == QUANTINUUMDevice.TKET_QULACS_SIMULATOR:
-        _mark_known_provider_issue(
-            request,
-            'TKET conversion rejects Qiskit symbolic ParameterExpressions',
-            ValueError,
         )
 
 
@@ -1422,6 +1416,10 @@ def _unbound_parameter_errors(device: AvailableDevice) -> tuple[type[Exception],
         return (AerError,)
     if isinstance(device, AWSDevice):
         return (NameError,)
+    if isinstance(device, QUANTINUUMDevice):
+        from pytket.backends.backend_exceptions import CircuitNotValidError
+
+        return (CircuitNotValidError,)
     return (TypeError, ValueError)
 
 
@@ -1449,14 +1447,20 @@ def test_direct_binding_rebinding_and_overrides(
     assert circuit.variables() == {theta}
 
     circuit.add(X(0))
-    with pytest.raises(_unbound_parameter_errors(device)):
+    with pytest.raises(
+        _unbound_parameter_errors(device),
+        match='NoSymbolsPredicate' if isinstance(device, QUANTINUUMDevice) else None,
+    ):
         run(circuit, device)
 
 
 @pytest.mark.parametrize('device', LOCAL_SIMULATORS)
 def test_execution_rejects_unbound_parameters(device: AvailableDevice):
     theta = symbols('theta')
-    with pytest.raises(_unbound_parameter_errors(device)):
+    with pytest.raises(
+        _unbound_parameter_errors(device),
+        match='NoSymbolsPredicate' if isinstance(device, QUANTINUUMDevice) else None,
+    ):
         run(QCircuit([Ry(theta, 2)], nb_qubits=3), device)
 
 
