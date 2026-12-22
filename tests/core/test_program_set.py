@@ -445,8 +445,8 @@ def test_observable_standard_error_scales_with_shots_and_coefficient(
 
     assert isinstance(result.expectation_values, float)
     if optimized:
-        assert isinstance(result.error, dict)
-        standard_error = result.error["pZ"]
+        assert isinstance(result.error, float | int)
+        standard_error = result.error
         scale = 1
     else:
         assert isinstance(result.error, float)

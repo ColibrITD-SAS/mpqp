@@ -17,8 +17,12 @@ from mpqp import (
     run,
 )
 from mpqp.execution.devices import AvailableDevice
+from mpqp.execution.job import Job, JobType
 from mpqp.tools.circuit import random_circuit
-from mpqp.tools.pauli_grouping import build_pauli_monomial_expectation_value
+from mpqp.tools.pauli_grouping import (
+    build_pauli_grouping_result,
+    build_pauli_monomial_expectation_value,
+)
 
 
 @pytest.mark.parametrize(
@@ -38,6 +42,76 @@ def test_pauli_standard_error(
     )
 
     assert errors == pytest.approx({"pZ": expected_error})
+
+
+def test_single_term_observables_keep_their_own_scalar_error():
+    measure = ExpectationMeasure(
+        [Observable(pZ, label="Z"), Observable(pX, label="X")], shots=100
+    )
+    job = Job(
+        JobType.OBSERVABLE,
+        QCircuit([measure]),
+        IBMDevice.AER_SIMULATOR,
+    )
+
+    result = build_pauli_grouping_result(
+        job,
+        expectation_values={"pZ": 1.0, "pX": 0.0},
+        variance={"pZ": 0.1, "pX": 0.2},
+    )
+
+    assert result.expectation_values == pytest.approx({"Z": 1.0, "X": 0.0})
+    assert result.error == pytest.approx({"Z": 0.1, "X": 0.2})
+
+
+def test_single_term_observable_returns_scalar_error():
+    measure = ExpectationMeasure(Observable(pZ, label="Z"), shots=100)
+    job = Job(JobType.OBSERVABLE, QCircuit([measure]), IBMDevice.AER_SIMULATOR)
+
+    result = build_pauli_grouping_result(
+        job,
+        expectation_values={"pZ": 1.0},
+        variance={"pZ": 0.1},
+    )
+
+    assert result.expectation_values == pytest.approx(1.0)
+    assert result.error == pytest.approx(0.1)
+
+
+def test_multi_term_observable_returns_all_its_monomial_errors():
+    measure = ExpectationMeasure(Observable(pZ + pX, label="Z+X"), shots=100)
+    job = Job(JobType.OBSERVABLE, QCircuit([measure]), IBMDevice.AER_SIMULATOR)
+
+    result = build_pauli_grouping_result(
+        job,
+        expectation_values={"pZ": 0.4, "pX": 0.3},
+        variance={"pZ": 0.1, "pX": 0.2},
+    )
+
+    assert result.expectation_values == pytest.approx(0.7)
+    assert result.error == pytest.approx({"pZ": 0.1, "pX": 0.2})
+
+
+def test_mixed_observables_keep_scalar_and_monomial_errors():
+    measure = ExpectationMeasure(
+        [
+            Observable(pZ, label="Z"),
+            Observable(pX + pY, label="X+Y"),
+        ],
+        shots=100,
+    )
+    job = Job(JobType.OBSERVABLE, QCircuit([measure]), IBMDevice.AER_SIMULATOR)
+
+    result = build_pauli_grouping_result(
+        job,
+        expectation_values={"pZ": 1.0, "pX": 0.3, "pY": -0.2},
+        variance={"pZ": 0.1, "pX": 0.2, "pY": 0.3},
+    )
+
+    assert result.expectation_values == pytest.approx({"Z": 1.0, "X+Y": 0.1})
+    assert isinstance(result.error, dict)
+    assert result.error["Z"] == pytest.approx(0.1)
+    assert result.error["X+Y"] == pytest.approx({"pX": 0.2, "pY": 0.3})
 
 
 @pytest.mark.provider("qiskit")

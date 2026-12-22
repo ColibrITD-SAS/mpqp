@@ -299,6 +299,8 @@ def run_cirq_observable(
                         )
                     }
                 )
+                if len(variances.keys()) == 1:
+                    variances = list(variances.values())[0]
                 errors.update({f"observable_{len(errors)}": variances})
     job.status = JobStatus.DONE
     if len(expectation_values) == 1:

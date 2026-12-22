@@ -179,10 +179,11 @@ def build_pauli_grouping_result(
             when unavailable.
 
     Returns:
-        A result containing the observable expectations and a dictionary of
-        standard errors for the unit-coefficient monomials. These errors are not
-        the combined uncertainty of each weighted observable. Unavailable errors
-        are represented by ``None``.
+        A result containing the observable expectations. A single-term observable
+        has a scalar standard error; a multi-term observable retains its errors
+        keyed by unit-coefficient monomial. These errors are not the combined
+        uncertainty of each weighted observable. Unavailable errors are
+        represented by ``None``.
     """
     results, errors = {}, {}
     if TYPE_CHECKING:
@@ -197,10 +198,19 @@ def build_pauli_grouping_result(
         obs_name = obs.label
         if obs_name is None:
             obs_name = f"observable_{i}"
-        if len(string.monomials) == 1 and variance is not None:
-            variance = list(variance.values())[0]
+        if variance is None:
+            local_error = None
+        else:
+            local_errors = {
+                str(monom.name): variance[str(monom.name)] for monom in string.monomials
+            }
+            local_error = (
+                next(iter(local_errors.values()))
+                if len(local_errors) == 1
+                else local_errors
+            )
         results.update({obs_name: local})
-        errors.update({obs_name: variance if variance is not None else None})
+        errors.update({obs_name: local_error})
     job.status = JobStatus.DONE
     if len(results) == 1:
         name = list(results.keys())[0]
