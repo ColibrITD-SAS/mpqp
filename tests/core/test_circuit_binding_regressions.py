@@ -14,6 +14,7 @@ from mpqp import (
     IBMDevice,
     Observable,
     QCircuit,
+    QUANTINUUMDevice,
     Ry,
     Rz,
     X,
@@ -140,6 +141,49 @@ def test_shared_measure_is_embedded_per_resolved_circuit(
                 Observable(expected).matrix,
             )
     assert measurement == original
+
+
+def test_binding_measurement_with_empty_targets():
+    from mpqp.tools.binding_utils import create_binding_execution_circuit
+
+    measurement = BasisMeasure(shots=10)
+    circuits = [
+        QCircuit([X(0)]),
+        QCircuit([X(1)], nb_qubits=2),
+    ]
+
+    execution_measurements = [
+        create_binding_execution_circuit(circuit, measurement).measurements[0]
+        for circuit in circuits
+    ]
+
+    assert all(
+        execution_measurement is not measurement
+        for execution_measurement in execution_measurements
+    )
+    assert [measure.targets for measure in execution_measurements] == [[0], [0, 1]]
+    assert measurement.targets == []
+
+
+def test_binding_execution_circuit_reuses_observables():
+    from mpqp.tools.binding_utils import create_binding_execution_circuit
+
+    measurement = ExpectationMeasure(
+        Observable(np.diag([1, -1, -1, 1])),
+        targets=[0, 1],
+    )
+
+    execution_circuit = create_binding_execution_circuit(QCircuit(2), measurement)
+    execution_measurement = execution_circuit.measurements[0]
+
+    assert isinstance(execution_measurement, ExpectationMeasure)
+    original_observable = measurement.observables[0]
+    execution_observable = execution_measurement.observables[0]
+
+    assert execution_measurement is not measurement
+    assert execution_measurement.targets == measurement.targets
+    assert execution_measurement.targets is not measurement.targets
+    assert execution_observable is original_observable
 
 
 def test_product_rejects_measurement_too_wide_for_one_circuit():
@@ -269,10 +313,11 @@ def test_zip_broadcast_execution_order_and_values(
 
 @pytest.mark.provider("qiskit")
 def test_mixed_register_ibm_pubs_validate_without_submission():
+    from qiskit.primitives.containers.estimator_pub import EstimatorPub
+
     from mpqp.execution.providers.ibm import (
         _normalize_estimator_pubs,  # pyright: ignore[reportPrivateUsage]
     )
-    from qiskit.primitives.containers.estimator_pub import EstimatorPub
 
     binding = CircuitBinding(
         [QCircuit([X(0)], nb_qubits=3), QCircuit([X(0)], nb_qubits=4)],
@@ -510,6 +555,68 @@ def test_binding_rejects_mixed_measurement_types(expectation_first: bool):
         CircuitBinding(QCircuit(1), measurements=measurements)
 
 
+def test_binding_rejects_different_circuit_job_types():
+    state_circuit = QCircuit(1)
+    sample_circuit = QCircuit([X(0), BasisMeasure(shots=10)])
+
+    with pytest.raises(
+        ValueError,
+        match="All circuits in CircuitBinding must have the same job type",
+    ):
+        CircuitBinding([state_circuit, sample_circuit])
+
+
+@pytest.mark.parametrize(
+    ("child_measurement", "parent_measurement"),
+    [
+        (
+            BasisMeasure(shots=10),
+            ExpectationMeasure(Observable(pZ), shots=10),
+        ),
+        (
+            ExpectationMeasure(Observable(pZ), shots=10),
+            BasisMeasure(shots=10),
+        ),
+    ],
+)
+def test_nested_binding_rejects_different_job_types(
+    child_measurement: Measure,
+    parent_measurement: Measure,
+):
+    child_binding = CircuitBinding(QCircuit(1), measurements=child_measurement)
+    nested_binding = CircuitBinding(child_binding)
+
+    with pytest.raises(
+        ValueError,
+        match="Nested CircuitBindings cannot combine different job types",
+    ):
+        CircuitBinding(nested_binding, measurements=parent_measurement)
+
+
+def test_binding_rejects_empty_circuits():
+    with pytest.raises(
+        ValueError,
+        match="CircuitBinding requires at least one circuit",
+    ):
+        CircuitBinding(())
+
+
+def test_binding_rejects_empty_values():
+    with pytest.raises(
+        ValueError,
+        match="CircuitBinding values cannot be empty",
+    ):
+        CircuitBinding(QCircuit(1), values=())
+
+
+def test_binding_rejects_empty_measurements():
+    with pytest.raises(
+        ValueError,
+        match="CircuitBinding measurements cannot be empty",
+    ):
+        CircuitBinding(QCircuit(1), measurements=())
+
+
 @pytest.mark.provider("qiskit")
 @pytest.mark.parametrize("embedded", [False, True])
 @pytest.mark.parametrize("override", [False, True])
@@ -594,20 +701,42 @@ def test_binding_shot_override_preserves_input_measurement(
     assert reused.measurements[0].shots == original_shots
 
 
-@pytest.mark.provider("qiskit")
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            IBMDevice.AER_SIMULATOR,
+            marks=pytest.mark.provider("qiskit"),
+        ),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR,
+            marks=pytest.mark.provider("braket"),
+        ),
+        pytest.param(
+            QUANTINUUMDevice.TKET_AER_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
+    ],
+)
 @pytest.mark.parametrize("mode", list(BindingMode))
-def test_interleaved_repeated_circuits_keep_input_order(mode: BindingMode):
+def test_interleaved_repeated_circuits_keep_input_order(
+    device: AvailableDevice,
+    mode: BindingMode,
+):
     first = QCircuit([X(0)])
     second = QCircuit(1)
     binding = CircuitBinding(
         [first, second, first],
-        measurements=ExpectationMeasure(Observable(pZ)),
+        measurements=ExpectationMeasure(Observable(pZ), shots=10),
         mode=mode,
     )
 
-    result = run(binding, IBMDevice.AER_SIMULATOR)
-    assert len(result.results) == 3
-    assert [r.expectation_values for r in result.results] == pytest.approx([-1, 1, -1])
+    batch = run(binding, device)
+
+    assert len(batch.results) == 3
+    assert [result.expectation_values for result in batch.results] == pytest.approx(
+        [-1, 1, -1]
+    )
 
 
 @pytest.mark.provider("qiskit")
