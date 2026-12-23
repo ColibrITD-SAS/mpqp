@@ -658,7 +658,7 @@ class ExpectationMeasure(Measure):
         return self._pre_measure
 
     def get_all_monomials(self) -> list[PauliStringMonomial]:
-        """Returns a list of all of the non repeating monomials present in the
+        """Returns a list of all of the non repeating PauliStringMonomials present in the
         observables of the measure.
 
         Returns:
