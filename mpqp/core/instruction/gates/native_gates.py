@@ -2320,6 +2320,7 @@ class CRk(RotationGate, ControlledGate):
     def theta(self) -> Expr | float:
         r"""Value of the rotation angle, parametrized by ``k`` with the relation
         `\theta = \frac{\pi}{2^{k-1}}`."""
+        from sympy import pi
 
         p = np.pi if isinstance(self.k, Integral) else pi
         return symbolic_divide(p, rotation_denominator(self.k))

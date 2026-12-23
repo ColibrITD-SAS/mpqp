@@ -429,7 +429,8 @@ def _Gate_tof(circuit: QCircuit, tokens: list[LexToken], idx: int) -> int:
 def _eval_expr(
     tokens: list[LexToken], idx: int, var: list[str] = []
 ) -> tuple[Any, int]:
-    import numpy as np  # pyright: ignore[reportUnusedImport]
+    import numpy as np
+    from sympy import Symbol
 
     expr = ""
     open_paren = 0
@@ -462,9 +463,6 @@ def _eval_expr(
 
                 expr += str(tokens[idx].value)
             elif tokens[idx].value in var:
-                # makes sure sympy is imported when eval is called
-                from sympy import Symbol  # pyright: ignore[reportUnusedImport]
-
                 expr += f"Symbol('{tokens[idx].value}')"
             else:
                 raise ValueError(f"Variable: {tokens[idx].value} not found.")
@@ -478,7 +476,10 @@ def _eval_expr(
         idx += 1
     parameters.append(expr)
     try:
-        result = [eval(param) for param in parameters]
+        result = [
+            eval(param, {"__builtins__": {}}, {"np": np, "Symbol": Symbol})
+            for param in parameters
+        ]
     except Exception as error:
         raise ValueError(
             f"Expression: {expr} couldn't be evaluated, either a variable is not declared or it is not a correct expression."
