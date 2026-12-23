@@ -48,9 +48,7 @@ def test_parametrized_translation():
 
     qasm = circuit.to_other_language(Language.QASM3)
 
-    assert (
-        qasm
-        == """OPENQASM 3.0;
+    assert qasm == """OPENQASM 3.0;
 include "stdgates.inc";
 
 input float[64] a;
@@ -65,7 +63,6 @@ cx q[0],q[1];
 rz(a - b) q[1];
 cx q[0],q[1];
 rx(a**2) q[1];"""
-    )
     assert QCircuit.from_other_language(qasm) == QCircuit(
         [
             Rx(a, 0),
@@ -198,9 +195,7 @@ def test_qasm3_measurement_targets():
 
     qasm = circuit.to_other_language(Language.QASM3)
 
-    assert (
-        qasm
-        == """OPENQASM 3.0;
+    assert qasm == """OPENQASM 3.0;
 include "stdgates.inc";
 
 qubit[2] q;
@@ -208,7 +203,6 @@ bit[2] c;
 rx(0.5) q[1];
 c[0] = measure q[1];
 c[1] = measure q[0];"""
-    )
     assert QCircuit.from_other_language(qasm) == circuit
 
 

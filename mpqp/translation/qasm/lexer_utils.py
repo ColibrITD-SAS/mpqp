@@ -2,7 +2,6 @@ import ast
 from collections.abc import Iterable
 from typing import Any
 
-
 qasm_expression_function_names = frozenset(
     {
         "abs",

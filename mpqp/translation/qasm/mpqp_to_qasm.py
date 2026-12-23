@@ -26,7 +26,6 @@ from mpqp.core.instruction.measurement import BasisMeasure, ExpectationMeasure
 from mpqp.core.languages import Language
 from mpqp.translation.qasm.lexer_utils import qasm_expression_function_names
 
-
 QASM3_RESERVED_IDENTIFIERS = frozenset(
     {
         "OPENQASM",
