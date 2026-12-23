@@ -16,7 +16,6 @@ from mpqp import (
     QUANTINUUMDevice,
     Observable,
     QCircuit,
-    QUANTINUUMDevice,
     Ry,
     Rz,
     X,
