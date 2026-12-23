@@ -679,8 +679,9 @@ class CircuitBinding:
 
         Note:
             For AWS, Pauli grouping optimizes qubit-wise commuting measurements.
-            Full-commutation measurements remain supported through native
-            observable execution.
+            Grouping with full commutation is not supported and raises a
+            ``NotImplementedError``; set ``optimize_measurement=False`` to
+            measure each term natively instead.
 
             For IBM, PRODUCT/ZIP combinations are resolved before executions
             are grouped by circuit. PUB fields are circuit, observables and

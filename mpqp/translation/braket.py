@@ -518,8 +518,9 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         native-observable and sample parameter rows can share a Braket
         ``CircuitBinding``.
 
-        Measurements with ``optimize_measurement=False`` or full commutation
-        retain Braket's native observable translation.
+        Measurements with ``optimize_measurement=False`` retain Braket's native
+        observable translation. Grouping with full commutation is not yet supported
+        and raises an error, to avoid any unintended remote submissions.
 
         Args:
             binding: Binding containing circuits, parameter rows and measurements.
@@ -537,6 +538,8 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             ValueError: If the binding requests zero shots or an execution has
                 no measurement.
             TypeError: If a circuit parameter is not real.
+            NotImplementedError: If an expectation measurement requests Pauli
+                grouping with a commutation type other than qubit-wise.
         """
         from braket.program_sets import ProgramSet
         from braket.program_sets import CircuitBinding as BraketBinding
@@ -568,7 +571,11 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             if isinstance(measurement, ExpectationMeasure):
                 if measurement.optimize_measurement:
                     if measurement.commuting_type != CommutingTypes.QUBITWISE:
-                        raise NotImplementedError
+                        raise NotImplementedError(
+                            "Braket Pauli grouping only supports CommutingTypes.QUBITWISE. Use "
+                            "commuting_type=CommutingTypes.QUBITWISE, or set optimize_measurement=False"
+                            "to measure each term natively."
+                        )
                     grouping = measurement.get_pauli_grouping()
                     all_eigenvalues = []
                     result_index = []

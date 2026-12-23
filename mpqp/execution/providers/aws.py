@@ -291,7 +291,7 @@ def run_pseudo_circuit_binding(
     )
 
     if job.job_type == JobType.OBSERVABLE:
-        raise NotImplementedError
+        raise NotImplementedError("Ideal Observable job is not yet supported for pseudo circuit binding run.")
     cb = job.circuit
     if TYPE_CHECKING:
         assert isinstance(cb, CircuitBinding)

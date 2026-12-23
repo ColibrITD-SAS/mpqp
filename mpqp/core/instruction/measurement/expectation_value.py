@@ -658,25 +658,28 @@ class ExpectationMeasure(Measure):
         return self._pre_measure
 
     def get_all_monomials(self) -> list[PauliStringMonomial]:
-        """Returns a list of all of the non repeating PauliStringMonomials present in the
-        observables of the measure.
+        """Returns a list of all unique PauliStringMonomials present in the
+        observables of the measure. Monomials are identified by their Pauli
+        string only: a Pauli string appearing with different coefficients is
+        returned once, with the first coefficient encountered.
 
         Returns:
-            A list regrouping all the PauliStringMonomials accross all Observables of this ExpectationMeasure.
+            A list regrouping all the PauliStringMonomials across all Observables of this ExpectationMeasure.
         """
         monomials: set[PauliStringMonomial] = set()
         if any(not obs.is_pauli_set for obs in self.observables):
             from warnings import warn
 
             warn(
-                "On Observable has not been defined using a PauliString, therefore"
+                "An Observable has not been defined using a PauliString, therefore"
                 " the hermitian matrix or diagonal coefficients will require translation "
                 "which can affect performance."
             )
+        unique: dict[str, PauliStringMonomial] = {}
         for obs in self.observables:
             for monom in obs.pauli_string.monomials:
-                monomials.add(monom)
-        return list(monomials)
+                unique.setdefault(monom.name, monom)
+        return list(unique.values())
 
     def get_pauli_grouping(self) -> list[list[PauliStringMonomial]]:
         """Return the grouped monomials of the Pauli string of the observable.
