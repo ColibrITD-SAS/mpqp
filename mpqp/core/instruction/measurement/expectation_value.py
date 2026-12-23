@@ -662,7 +662,7 @@ class ExpectationMeasure(Measure):
         observables of the measure.
 
         Returns:
-            All the monomials in the measure.
+            A list regrouping all the PauliStringMonomials accross all Observables of this ExpectationMeasure.
         """
         monomials: set[PauliStringMonomial] = set()
         if any(not obs.is_pauli_set for obs in self.observables):
