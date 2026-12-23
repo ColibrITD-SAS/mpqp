@@ -1,4 +1,142 @@
+import ast
+from collections.abc import Iterable
 from typing import Any
+
+
+qasm_expression_function_names = frozenset(
+    {
+        "abs",
+        "acos",
+        "arccos",
+        "arcsin",
+        "arctan",
+        "asin",
+        "atan",
+        "ceil",
+        "ceiling",
+        "cos",
+        "exp",
+        "floor",
+        "ln",
+        "log",
+        "sign",
+        "sin",
+        "sqrt",
+        "tan",
+    }
+)
+
+
+def evaluate_qasm_expression(expression: str, variables: Iterable[str] = ()) -> Any:
+    """Evaluate the supported arithmetic subset of an OpenQASM expression.
+
+    The evaluator accepts numeric literals, declared symbols, ``pi``, arithmetic
+    operators, and the mathematical functions supported by MPQP's QASM parser.
+    It deliberately rejects attributes, comprehensions, subscripting, and all
+    other Python constructs.
+
+    Args:
+        expression: Expression to evaluate.
+        variables: Symbol names declared by the QASM program.
+
+    Returns:
+        A numeric or symbolic value.
+
+    Raises:
+        ValueError: If the expression contains an unsupported construct or name.
+    """
+    import numpy as np
+    from sympy import (
+        Abs,
+        Symbol,
+        acos,
+        asin,
+        atan,
+        ceiling,
+        cos,
+        exp,
+        floor,
+        log,
+        sign,
+        sin,
+        sqrt,
+        tan,
+    )
+
+    functions: dict[str, Any] = {
+        "abs": Abs,
+        "acos": acos,
+        "arccos": acos,
+        "arcsin": asin,
+        "arctan": atan,
+        "asin": asin,
+        "atan": atan,
+        "ceil": ceiling,
+        "ceiling": ceiling,
+        "cos": cos,
+        "exp": exp,
+        "floor": floor,
+        "ln": log,
+        "log": log,
+        "sign": sign,
+        "sin": sin,
+        "sqrt": sqrt,
+        "tan": tan,
+    }
+    symbols = {name: Symbol(name) for name in variables}
+
+    try:
+        root = ast.parse(expression.replace("^", "**"), mode="eval").body
+    except SyntaxError as error:
+        raise ValueError(f"Invalid OpenQASM expression: {expression}") from error
+
+    def evaluate(node: ast.AST) -> Any:
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, (int, float, complex))
+            and not isinstance(node.value, bool)
+        ):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id == "pi":
+                return np.pi
+            if node.id in symbols:
+                return symbols[node.id]
+            raise ValueError(f"Unknown name in OpenQASM expression: {node.id}")
+        if isinstance(node, ast.UnaryOp):
+            operand = evaluate(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return operand
+            if isinstance(node.op, ast.USub):
+                return -operand
+        if isinstance(node, ast.BinOp):
+            left = evaluate(node.left)
+            right = evaluate(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            if isinstance(node.op, ast.Pow):
+                return left**right
+            if isinstance(node.op, ast.Mod):
+                return left % right
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in functions
+            and not node.keywords
+        ):
+            return functions[node.func.id](*(evaluate(arg) for arg in node.args))
+        raise ValueError(
+            f"Unsupported construct in OpenQASM expression: {ast.dump(node)}"
+        )
+
+    return evaluate(root)
+
 
 # List of token names
 tokens = (
@@ -97,7 +235,7 @@ t_IF = r'if'
 t_EQ = r'=='
 t_PLUS = r'\+'
 t_MUL = r'\*'
-t_POW = r'\^'
+t_POW = r'\*\*|\^'
 t_LBRACE = r'\{'
 t_RBRACE = r'\}'
 t_LPAREN = r'\('

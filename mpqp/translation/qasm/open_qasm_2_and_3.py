@@ -61,6 +61,7 @@ from anytree import Node, PreOrderIter
 
 from mpqp.core.languages import Language
 from mpqp.tools.errors import InstructionParsingError, OpenQASMTranslationWarning
+from mpqp.translation.qasm.lexer_utils import evaluate_qasm_expression
 
 
 class Instr(Enum):
@@ -653,11 +654,13 @@ def open_qasm_hard_includes(
     converted_code = []
 
     for line in lines:
-        if "include" in line:
-            line_array = line.split()
+        include_match = re.search(
+            r"\binclude\s+[\"'](?P<filename>[^\"']+)[\"']\s*;", line
+        )
+        if include_match is not None:
             if not remove_included:
                 converted_code.append(line)
-            file_name = line_array[line_array.index("include") + 1].strip(";'\"")
+            file_name = include_match.group("filename")
             if file_name not in included_files:
                 included_files.add(file_name)
                 if file_name in {"qelib1.inc"}:
@@ -795,6 +798,8 @@ def parse_user_gates(
     included_files = set()
     if skip_qelib1:
         included_files.add("qelib1.inc")
+    if language == Language.QASM3:
+        included_files.add("stdgates.inc")
     qasm_code_include = open_qasm_hard_includes(
         copy_qasm_code, included_files, remove_included=False
     )
@@ -862,7 +867,7 @@ def remove_user_gates(
         for gate in user_gates:
             for match in GATE_CALL_PATTERN.finditer(qasm_code):
                 if match.group("pow"):
-                    raise ValueError("Braket's pow instructions are not handled yet.")
+                    continue
                 if match.group("gate") == gate.name:
                     param_values = (
                         [p.strip() for p in match.group("params").split(',')]
@@ -924,42 +929,41 @@ def remove_include_and_comment(qasm_code: str) -> tuple[str, float]:
 
     """
     replaced_code = []
-    gphase = 0.00
-    import re
+    gphase = 0.0
+    gphase_pattern = re.compile(r"gphase\s*\((?P<expression>.*)\)\s*")
 
-    lines = re.split('\n|;', qasm_code)
-    for line in lines:
-        line = line.lstrip()
-        if line.startswith("gphase"):
-            import numpy as np
+    for raw_line in qasm_code.splitlines():
+        stripped_line = raw_line.lstrip()
+        if stripped_line.startswith(("// gphase:", "//gphase:")):
+            gphase += float(stripped_line.split(":", 1)[1].strip())
+            continue
 
-            pi = np.pi  # pyright: ignore[reportUnusedVariable]
-            gphase += eval(line.split("(")[1].split(")")[0].strip())
-        elif (
-            line.startswith("// gphase:")
-            or line.startswith("//gphase:")
-            or line.startswith("gphase")
-        ):
-            gphase += float(line.split(":")[1].strip())
-        elif (
-            line.startswith("include") or line.startswith("//") or line.startswith(";")
-        ):
-            pass
-        else:
-            if line != "":
-                if line.endswith('{'):
-                    replaced_code.append(line)
-                else:
-                    replaced_code.append(line + ';')
+        code = raw_line.split("//", 1)[0]
+        for statement in code.split(";"):
+            line = statement.strip()
+            if not line or line.startswith("include"):
+                continue
+            if line.startswith("gphase"):
+                match = gphase_pattern.fullmatch(line)
+                if match is None:
+                    raise ValueError(f"Invalid gphase instruction: {line}")
+                try:
+                    gphase += float(evaluate_qasm_expression(match.group("expression")))
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"gphase can not be converted to float: {line}"
+                    ) from error
+                continue
+            if line.endswith('{'):
+                replaced_code.append(line)
+            else:
+                replaced_code.append(line + ';')
     return "\n".join(replaced_code), gphase
 
 
 def parse_gphase_instruction(
     gphase: float, instr: str, instr_match: re.Match[str]
 ) -> float:
-    import numpy as np
-    from sympy import sympify
-
     depth = 0
     i = 0
     values = []
@@ -985,15 +989,9 @@ def parse_gphase_instruction(
 
             arg_expr = instr[start : i - 1].strip()
             try:
-                val = float(
-                    sympify(
-                        arg_expr
-                    ).evalf(  # pyright: ignore[reportAttributeAccessIssue]
-                        subs={"pi": np.pi}
-                    )
-                )
+                val = float(evaluate_qasm_expression(arg_expr))
                 values.append(val)
-            except ValueError:
+            except (TypeError, ValueError):
                 if instr_match:
                     raise ValueError(
                         f"gphase can not be converted to float: {instr_match.group(1)}, {instr}"

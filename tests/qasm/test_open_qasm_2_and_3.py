@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from numpy import exp
 
-from mpqp import CNOT, H, IBMDevice, Instruction, QCircuit, Result, U, run
+from mpqp import CNOT, H, IBMDevice, Instruction, Language, QCircuit, Result, U, run
 from mpqp.execution.devices import IBMDevice
 from mpqp.tools.errors import OpenQASMTranslationWarning
 from mpqp.tools.theoretical_simulation import amplitude
@@ -850,6 +850,21 @@ def test_parse_user_gates(
 def test_remove_user_gates(qasm_code: str, expected_output: str):
     output = remove_user_gates(qasm_code)
     assert normalize_whitespace(output) == normalize_whitespace(expected_output)
+
+
+def test_remove_user_gates_preserves_power_modified_calls():
+    qasm = """OPENQASM 3.0;
+    gate my_gate a {
+        x a;
+    }
+    qubit[2] q;
+    my_gate q[0];
+    pow(1/2) @ my_gate q[1];"""
+
+    output = remove_user_gates(qasm, language=Language.QASM3)
+
+    assert "x q[0];" in output
+    assert "pow(1/2) @ my_gate q[1];" in output
 
 
 @pytest.mark.parametrize(

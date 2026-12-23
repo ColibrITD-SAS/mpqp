@@ -1208,10 +1208,7 @@ class QCircuit:
         )
         circ, phase = replace_custom_gate(qiskit_circuit, size, list(range(size)))
         cls = QCircuit.from_other_language(circ.reverse_bits())
-        for i in range(size):
-            from mpqp.gates import Id
-
-            cls.add(Id(i))
+        cls.nb_qubits = size
         cls.input_g_phase = phase
         return cls
 
@@ -1628,16 +1625,15 @@ class QCircuit:
             self._generated_g_phase = gphase
             return qasm_str
         elif language == Language.QASM3:
-            qasm2_code = self.to_other_language(
-                Language.QASM2,
+            from mpqp.translation.qasm.mpqp_to_qasm import mpqp_to_qasm3
+
+            qasm_str, _ = mpqp_to_qasm3(
+                self,
                 skip_pre_measure=skip_pre_measure,
                 skip_measurements=skip_measurements,
             )
-            from mpqp.translation.qasm.open_qasm_2_and_3 import open_qasm_2_to_3
-
-            qasm3_code = open_qasm_2_to_3(qasm2_code, self._generated_g_phase)
             self._generated_g_phase = 0
-            return qasm3_code
+            return qasm_str
         elif language == Language.TKET:
             circuit_qiskit = self.to_other_language(
                 Language.QISKIT, skip_measurements, skip_pre_measure

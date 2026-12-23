@@ -35,6 +35,28 @@ OpenQASM2.0 and OpenQASM3.0 utility
 
 .. automodule:: mpqp.translation.qasm.open_qasm_2_and_3
 
+Direct OpenQASM 3 translation
+-----------------------------
+
+MPQP circuits can be exported directly to OpenQASM 3 with
+:meth:`~mpqp.core.circuit.QCircuit.to_other_language` and imported with
+:meth:`~mpqp.core.circuit.QCircuit.from_other_language`. Symbolic gate
+parameters are emitted as ``input float[64]`` declarations. Arithmetic,
+standard mathematical functions, measurements, global phases, and
+user-defined gates are preserved by the supported translation subset.
+
+Input symbols must be valid OpenQASM identifiers and must not conflict with
+reserved constants, keywords, mathematical functions, or the generated ``q``
+and ``c`` register names. The parser currently supports one quantum register
+and one classical register.
+
+Numerical MPQP custom gates use an MPQP-specific pragma. This pragma is meant
+for MPQP round trips and is not a portable OpenQASM standard extension.
+
+.. autofunction:: mpqp.translation.qasm.mpqp_to_qasm3
+
+.. autofunction:: mpqp.translation.qasm.qasm3_parse
+
 From OpenQASM to the providers
 ------------------------------
 

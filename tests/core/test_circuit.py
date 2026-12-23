@@ -698,6 +698,8 @@ def states() -> list[npt.NDArray[np.complex128]]:
 def test_initializer(states: list[npt.NDArray[np.complex128]]):
     for state in states:
         qc = QCircuit.initializer(state)
+        assert qc.nb_qubits == int(np.log2(len(state)))
+        assert qc.count_gates(Id) == 0
         res = run(qc, IBMDevice.AER_SIMULATOR_STATEVECTOR)
         if TYPE_CHECKING:
             assert isinstance(res, Result)

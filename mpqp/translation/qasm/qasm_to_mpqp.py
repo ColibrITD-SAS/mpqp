@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import ast
 import re
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 from venv import logger
-from warnings import warn
 
 import numpy as np
 from ply.lex import lex
@@ -101,39 +102,92 @@ def qasm2_parse(input_string: str) -> QCircuit:
     return circuit
 
 
-def convert_qasm3_instructions(string: str) -> tuple[str, list[str]]:
+def _convert_qasm3_instructions(
+    string: str, language: Language = Language.QASM3
+) -> tuple[str, list[str], int | None, int | None]:
     """This function iterates through the program line by line and removes qasm3 specific instructions before parsing.
     Here are handled the following features:
         - Merge measurement instructions for better MPQP translation
         - Compile and returns all of the variables in the program
-        - Handle braket custom gates
+        - Handle Braket custom gates when parsing Braket-generated QASM.
     """
-    vars = []
-    warning_string = ""
-    for line in string.split("\n"):
-        line = line.lstrip()
+    variables = []
+    nb_qubits = None
+    nb_cbits = None
+    converted_lines = []
+    identifier = r"[^\W\d]\w*"
+    input_declaration = re.compile(rf"input\s+\S+\s+(?P<name>{identifier})\s*;")
+    register_declaration = re.compile(
+        rf"(?P<kind>qubit|bit)(?:\s*\[\s*(?P<size>\d+)\s*\])?"
+        rf"\s+(?P<name>{identifier})\s*;"
+    )
+    measurement_assignment = re.compile(
+        rf"(?P<classical>{identifier}\s*\[\s*\d+\s*\])\s*=\s*"
+        rf"measure\s+(?P<quantum>{identifier}\s*\[\s*\d+\s*\])\s*;"
+    )
+
+    for raw_line in string.split("\n"):
+        line = raw_line.strip()
         if line.startswith("input"):
-            vars.append(line.split(' ')[2][:-1])
-            string = string.replace(line, "")
+            match = input_declaration.fullmatch(line)
+            if match is None:
+                raise SyntaxError(f"Invalid QASM3 input declaration: {line}")
+            variables.append(match.group("name"))
         elif line.startswith("qubit") or line.startswith("bit"):
-            string = string.replace(line, "")
+            match = register_declaration.fullmatch(line)
+            if match is None:
+                raise SyntaxError(f"Invalid QASM3 register declaration: {line}")
+            size = int(match.group("size") or 1)
+            if match.group("kind") == "qubit":
+                if nb_qubits is not None:
+                    raise NotImplementedError(
+                        "Multiple quantum registers are not supported in QASM3."
+                    )
+                nb_qubits = size
+            else:
+                if nb_cbits is not None:
+                    raise NotImplementedError(
+                        "Multiple classical registers are not supported in QASM3."
+                    )
+                nb_cbits = size
         elif "measure" in line:
-            splitted = line.split(" ")
-            c = splitted[0]
-            q = splitted[-1][:-1]
-            string = string.replace(line, f"measure {q} -> {c};")
-        elif line.startswith("#pragma"):
+            match = measurement_assignment.fullmatch(line)
+            if match is None:
+                converted_lines.append(line)
+            else:
+                converted_lines.append(
+                    f'measure {match.group("quantum")} '
+                    f'-> {match.group("classical")};'
+                )
+        elif language == Language.BRAKET and line.startswith("#pragma braket"):
             from mpqp.translation.qasm.qasm_to_braket import (
                 braket_custom_gates_to_mpqp,
             )
 
             custom_gate = braket_custom_gates_to_mpqp(line)
-            string = string.replace(
-                line, "#pragma mpqp" + repr(custom_gate).replace('\n', ' ') + "\n"
+            converted_lines.append(
+                "#pragma mpqp" + repr(custom_gate).replace('\n', ' ')
             )
-    if warning_string != "":
-        warn(warning_string)
-    return (string, vars)
+        elif line:
+            converted_lines.append(line)
+
+    return "\n".join(converted_lines), variables, nb_qubits, nb_cbits
+
+
+def convert_qasm3_instructions(
+    string: str, language: Language = Language.QASM3
+) -> tuple[str, list[str]]:
+    """Normalize QASM3-only instructions before parsing.
+
+    Args:
+        string: OpenQASM 3 source code.
+        language: Source SDK dialect when provider-specific pragmas are present.
+
+    Returns:
+        The normalized source code and declared input variable names.
+    """
+    converted, variables, _, _ = _convert_qasm3_instructions(string, language)
+    return converted, variables
 
 
 def transpile_qasm3_circuit(input: str, language: Language) -> str:
@@ -146,7 +200,7 @@ def transpile_qasm3_circuit(input: str, language: Language) -> str:
     if re.search(r"if\s*\(.*?\)\s*{[^}]*}", input, flags=re.DOTALL):
         raise ValueError("\"If\" instructions aren't handled")
     if language not in {Language.QISKIT, Language.BRAKET}:
-        return input
+        return remove_user_gates(input, language=language)
     if language == Language.QISKIT:
 
         lines = input.split(";")
@@ -168,15 +222,17 @@ def qasm3_parse(input_string: str, language: Language = Language.QASM3) -> QCirc
     from mpqp.core.circuit import QCircuit
 
     input_string = transpile_qasm3_circuit(input_string, language=language)
-    # input_string = remove_user_gates(input_string, language=language)
     input_string, gphase = remove_include_and_comment(input_string)
-    input_string, var = convert_qasm3_instructions(input_string)
+    input_string, var, nb_qubits, nb_cbits = _convert_qasm3_instructions(
+        input_string, language
+    )
     tokens = lex_openqasm(input_string)
     if (
-        tokens[0].type != 'OPENQASM'
-        and tokens[1].type != 'REALN'
-        and tokens[1].value != '3.0'
-        and tokens[2].type != 'SEMICOLON'
+        len(tokens) < 3
+        or tokens[0].type != 'OPENQASM'
+        or tokens[1].type != 'REALN'
+        or tokens[1].value != 3.0
+        or tokens[2].type != 'SEMICOLON'
     ):
         raise SyntaxError('Invalid OpenQASM, must start with OPENQASM 3.0;')
 
@@ -190,11 +246,28 @@ def qasm3_parse(input_string: str, language: Language = Language.QASM3) -> QCirc
         logger.debug('new line:', tokens[idx].value, idx)
         idx = _TokenSwitch(circuit, tokens, idx, var)
 
+    if nb_qubits is not None:
+        if circuit.nb_qubits > nb_qubits:
+            raise ValueError(
+                f"QASM3 circuit uses {circuit.nb_qubits} qubits but declares "
+                f"a register of size {nb_qubits}."
+            )
+        if circuit.nb_qubits < nb_qubits:
+            circuit.nb_qubits = nb_qubits
+    if nb_cbits is not None:
+        if circuit.nb_cbits > nb_cbits:
+            raise ValueError(
+                f"QASM3 circuit uses {circuit.nb_cbits} classical bits but "
+                f"declares a register of size {nb_cbits}."
+            )
+        if circuit.nb_cbits < nb_cbits:
+            circuit.nb_cbits = nb_cbits
+
     return circuit
 
 
 def _TokenSwitch(
-    circuit: QCircuit, tokens: list[LexToken], idx: int, var: list[str] = []
+    circuit: QCircuit, tokens: list[LexToken], idx: int, var: Sequence[str] = ()
 ) -> int:
     token = tokens[idx]
     if token.type == 'QREG':
@@ -298,7 +371,7 @@ def _TokenBarrier(circuit: QCircuit, tokens: list[LexToken], idx: int) -> int:
 
 
 def _TokenGate(
-    circuit: QCircuit, tokens: list[LexToken], idx: int, var: list[str] = []
+    circuit: QCircuit, tokens: list[LexToken], idx: int, var: Sequence[str] = ()
 ) -> int:
     token = tokens[idx]
     idx += 1
@@ -350,7 +423,7 @@ def _Gate_two_qubits_parametrized(
     gate_str: str,
     tokens: list[LexToken],
     idx: int,
-    var: list[str] = [],
+    var: Sequence[str] = (),
 ) -> int:
     if tokens[idx].type != 'LPAREN':
         raise SyntaxError(f"Gate_one_parametrized: {idx} {tokens[idx]}")
@@ -427,21 +500,17 @@ def _Gate_tof(circuit: QCircuit, tokens: list[LexToken], idx: int) -> int:
 
 
 def _eval_expr(
-    tokens: list[LexToken], idx: int, var: list[str] = []
+    tokens: list[LexToken], idx: int, var: Sequence[str] = ()
 ) -> tuple[Any, int]:
-    import numpy as np
-    from sympy import Symbol
-
     expr = ""
     open_paren = 0
-    index = 0
     parameters = []
+    variables = set(var)
     while tokens[idx].type != 'RPAREN' or open_paren > 0:
 
         if tokens[idx].type == 'COMMA':
             parameters.append(expr)
             expr = ""
-            index += 1
             idx += 1
             continue
         if tokens[idx].type == 'LPAREN':
@@ -451,7 +520,12 @@ def _eval_expr(
             open_paren -= 1
             expr += ")"
         elif tokens[idx].type == 'ID':
-            if tokens[idx].value == 'e':
+            if (
+                tokens[idx].value in variables
+                or tokens[idx].value in qasm_expression_function_names
+            ):
+                expr += tokens[idx].value
+            elif tokens[idx].value == 'e':
                 expr += 'e'
                 idx += 1
 
@@ -462,24 +536,21 @@ def _eval_expr(
                     raise SyntaxError("Invalid scientific notation")
 
                 expr += str(tokens[idx].value)
-            elif tokens[idx].value in var:
-                expr += f"Symbol('{tokens[idx].value}')"
             else:
                 raise ValueError(f"Variable: {tokens[idx].value} not found.")
 
         elif check_num_expr(tokens[idx].type):
             raise SyntaxError(f"not a nb or expr: {idx}, {tokens[idx]}")
         elif tokens[idx].type == 'PI':
-            expr += "np.pi"
+            expr += "pi"
+        elif tokens[idx].type == 'POW':
+            expr += "**"
         else:
             expr += str(tokens[idx].value)
         idx += 1
     parameters.append(expr)
     try:
-        result = [
-            eval(param, {"__builtins__": {}}, {"np": np, "Symbol": Symbol})
-            for param in parameters
-        ]
+        result = [evaluate_qasm_expression(param, variables) for param in parameters]
     except Exception as error:
         raise ValueError(
             f"Expression: {expr} couldn't be evaluated, either a variable is not declared or it is not a correct expression."
@@ -492,7 +563,7 @@ def _Gate_one_parametrized(
     gate_str: str,
     tokens: list[LexToken],
     idx: int,
-    var: list[str] = [],
+    var: Sequence[str] = (),
 ) -> int:
     if tokens[idx].type != 'LPAREN':
         raise SyntaxError(f"Gate_one_parametrized: {idx} {tokens[idx]}")
@@ -520,7 +591,7 @@ def _Gate_U(
     gate_str: str,
     tokens: list[LexToken],
     idx: int,
-    var: list[str] = [],
+    var: Sequence[str] = (),
 ) -> int:
     if tokens[idx].type != 'LPAREN':
         raise SyntaxError(f"Gate_U: {idx} {tokens[idx]}")
@@ -551,22 +622,46 @@ def _TokenCustom(circuit: QCircuit, tokens: list[LexToken], idx: int) -> int:
     if not raw.startswith("#pragma mpqp"):
         raise SyntaxError(f"Unknown pragma: {raw}")
 
-    expr = raw[len("#pragma mpqp") :].strip()
-
-    safe_globals = {
-        "__builtins__": {},
-    }
-
-    safe_locals = {
-        "CustomGate": CustomGate,
-        "array": np.array,
-        "np": np,
-    }
+    expr = raw[len("#pragma mpqp") :].strip().removesuffix(";").rstrip()
 
     try:
-        gate = eval(expr, safe_globals, safe_locals)
-    except Exception as e:
-        raise SyntaxError(f"Custom gate eval failed: {expr}") from e
+        custom_gate_call = ast.parse(expr, mode="eval").body
+        if not (
+            isinstance(custom_gate_call, ast.Call)
+            and isinstance(custom_gate_call.func, ast.Name)
+            and custom_gate_call.func.id == "CustomGate"
+            and len(custom_gate_call.args) in {2, 3}
+            and not custom_gate_call.keywords
+        ):
+            raise ValueError("Expected a CustomGate constructor.")
+
+        matrix_call = custom_gate_call.args[0]
+        if not (
+            isinstance(matrix_call, ast.Call)
+            and isinstance(matrix_call.func, ast.Name)
+            and matrix_call.func.id == "array"
+            and len(matrix_call.args) == 1
+            and not matrix_call.keywords
+        ):
+            raise ValueError("Expected an array literal for the gate matrix.")
+
+        matrix = np.array(ast.literal_eval(matrix_call.args[0]))
+        targets = ast.literal_eval(custom_gate_call.args[1])
+        label = (
+            ast.literal_eval(custom_gate_call.args[2])
+            if len(custom_gate_call.args) == 3
+            else None
+        )
+        if not isinstance(targets, (int, list)) or (
+            isinstance(targets, list)
+            and not all(isinstance(target, int) for target in targets)
+        ):
+            raise ValueError("CustomGate targets must be integers.")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("CustomGate label must be a string.")
+        gate = CustomGate(matrix, targets, label)
+    except (SyntaxError, TypeError, ValueError) as error:
+        raise SyntaxError(f"Invalid MPQP custom gate pragma: {expr}") from error
 
     circuit.add(gate)
     return idx + 1
