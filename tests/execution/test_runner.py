@@ -1,24 +1,29 @@
 import numpy as np
 import pytest
+from sympy import Symbol
 
 from mpqp import (
-    ExpectationMeasure,
+    AWSDevice,
     BasisMeasure,
-    X,
+    CircuitBinding,
+    ExpectationMeasure,
     H,
+    IBMDevice,
     Observable,
     QCircuit,
+    QUANTINUUMDevice,
     Rx,
+    Ry,
+    X,
     pI,
     pX,
     pY,
     pZ,
     run,
-    IBMDevice,
-    AWSDevice,
+    submit,
 )
 from mpqp.core.instruction.measurement import PauliString
-from mpqp.execution import adjust_measure
+from mpqp.execution import AvailableDevice, adjust_measure
 from mpqp.execution.job import Job, JobStatus, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import Result, Sample
@@ -225,3 +230,39 @@ def test_run_batch_order_is_circuit_major():
         ("c2", devices[0]),
         ("c2", devices[1]),
     ]
+
+
+def test_submit_rejects_separate_values_for_circuit_binding():
+    theta = Symbol("theta")
+    binding = CircuitBinding(
+        QCircuit([Ry(theta, 0)]),
+        measurements=BasisMeasure(shots=10),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="values must be specified in CircuitBinding",
+    ):
+        submit(  # pyright: ignore[reportCallIssue]
+            binding,
+            QUANTINUUMDevice.NEXUS_AER_SIMULATOR,
+            values={theta: 0.5},  # pyright: ignore[reportArgumentType]
+        )
+
+
+@pytest.mark.parametrize("device", [IBMDevice.IBM_FEZ, AWSDevice.IQM_GARNET])
+def test_submit_rejects_circuit_binding_on_unsupported_device(
+    device: AvailableDevice,
+):
+    binding = CircuitBinding(
+        QCircuit([X(0)]),
+        measurements=BasisMeasure(shots=10),
+    )
+
+    with pytest.raises(
+        NotImplementedError,
+        match="CircuitBinding submission is not supported",
+    ) as excinfo:
+        submit(binding, device)
+
+    assert str(device) in str(excinfo.value)

@@ -36,15 +36,16 @@ pip install mpqp
 
 Provider integrations are available as optional extras:
 
-| Provider integration | Install command              |
-| -------------------- | ---------------------------- |
-| IBM Quantum and IonQ | `pip install "mpqp[qiskit]"` |
-| Amazon Braket        | `pip install "mpqp[braket]"` |
-| Google Cirq          | `pip install "mpqp[cirq]"`   |
-| Azure Quantum        | `pip install "mpqp[azure]"`  |
-| Eviden myQLM/Qaptiva | `pip install "mpqp[myqlm]"`  |
-| MIMIQ                | `pip install "mpqp[mimiq]"`  |
-| All providers        | `pip install "mpqp[all]"`    |
+| Provider integration | Install command                  |
+| -------------------- | -------------------------------- |
+| IBM Quantum and IonQ | `pip install "mpqp[qiskit]"`     |
+| Amazon Braket        | `pip install "mpqp[braket]"`     |
+| Google Cirq          | `pip install "mpqp[cirq]"`       |
+| Azure Quantum        | `pip install "mpqp[azure]"`      |
+| Eviden myQLM/Qaptiva | `pip install "mpqp[myqlm]"`      |
+| Quantinuum Nexus     | `pip install "mpqp[quantinuum]"` |
+| MIMIQ                | `pip install "mpqp[mimiq]"`      |
+| All providers        | `pip install "mpqp[all]"`        |
 
 The `mimiq` extra includes Exaqt for offline sampling and
 statevectors on Windows x86-64, Linux x86-64, and macOS Apple Silicon. It is
@@ -67,10 +68,11 @@ Python-version-specific constraints.
 | Provider integration | Primary SDK versions                                            | Requirements                                                            |
 | -------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Qiskit               | Qiskit 2.3.1, Qiskit Aer 0.17.2, IBM Runtime 0.51.0, IonQ 1.0.2 | [core](requirements.txt), [provider](requirements_providers/qiskit.txt) |
-| Amazon Braket        | SDK 1.128.1; local simulator 1.32.0                             | [provider](requirements_providers/braket.txt)                           |
+| Amazon Braket        | SDK 1.128.1, local simulator 1.32.0                             | [provider](requirements_providers/braket.txt)                           |
 | Cirq                 | 1.7.0                                                           | [provider](requirements_providers/cirq.txt)                             |
 | Azure Quantum        | 3.6.1                                                           | [provider](requirements_providers/azure.txt)                            |
 | myQLM/Qaptiva        | 1.12.4                                                          | [provider](requirements_providers/myqlm.txt)                            |
+| Quantinuum Nexus     | QNexus 0.49.0, pytket-qiskit 0.77.0                             | [provider](requirements_providers/quantinuum.txt)                       |
 | MIMIQ                | MimiqCircuits 0.32.0, Exaqt 0.6.0                               | [provider](requirements_providers/mimiq.txt)                            |
 
 </details>
