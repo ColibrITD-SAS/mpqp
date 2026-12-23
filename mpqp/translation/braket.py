@@ -573,7 +573,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                     if measurement.commuting_type != CommutingTypes.QUBITWISE:
                         raise NotImplementedError(
                             "Braket Pauli grouping only supports CommutingTypes.QUBITWISE. Use "
-                            "commuting_type=CommutingTypes.QUBITWISE, or set optimize_measurement=False"
+                            "commuting_type=CommutingTypes.QUBITWISE, or set optimize_measurement=False "
                             "to measure each term natively."
                         )
                     grouping = measurement.get_pauli_grouping()
