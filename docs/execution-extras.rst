@@ -145,7 +145,59 @@ Connection setup script
 The details on how to get these information can be found in the section 
 :ref:`Remote setup`.
 
+Configure connections programmatically
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Connections can also be configured from Python, without any prompt, with
+:func:`~mpqp.execution.connection.connections.config_connection`. By default the
+credentials are checked against the provider, then saved in ``~/.mpqp/.env``;
+with ``persist=False``, nothing is written on disk and the configuration only
+lasts for the current Python session. For Amazon Braket, ``persist=False`` sets
+the keys in ``os.environ``: ``AWS_*`` variables already set in your shell are
+replaced, then removed by a later persisted configuration or a deletion.
+
+.. code-block:: python
+
+    from mpqp.execution import Provider, config_connection, get_connections_info
+
+    config_connection("ibm", token="my-api-key", persist=False)
+
+Each provider can also be configured with its own function, which accepts the
+same keyword arguments ``persist``, ``check`` (test the credentials before
+writing anything) and ``overwrite`` (``False`` refuses to replace an existing
+configuration):
+
+.. code-block:: python
+
+    from mpqp.execution.connection.aws_connection import (
+        config_aws_braket_account,
+        config_aws_braket_profile,
+    )
+    from mpqp.execution.connection.azure_connection import config_azure_account
+    from mpqp.execution.connection.ibm_connection import config_ibm_account
+    from mpqp.execution.connection.ionq_connection import config_ionq_account
+    from mpqp.execution.connection.qlm_connection import config_qlm_account
+
+    config_ibm_account("my-api-key", channel="ibm_cloud", instance="crn:...")
+    config_qlm_account("username", "password", global_config=False)  # persist only
+    config_aws_braket_account("AKIA...", "secret", "eu-west-3", persist=False)
+    config_aws_braket_profile("my-profile")
+    config_ionq_account("my-api-key", check=False)
+    config_azure_account("/subscriptions/...", "westeurope")
+
+``config_connection("aws_braket", profile_name="my-profile")`` selects an
+existing AWS profile, and ``config_connection("aws_braket", access_key_id=...,
+secret_access_key=..., region=...)`` uses access keys. A failed check raises the
+provider's remote execution error and leaves the previous configuration
+untouched.
+
+:func:`~mpqp.execution.connection.connections.delete_connection` removes a
+configuration, and
+:func:`~mpqp.execution.connection.connections.get_connections_info` returns what
+is configured for each :class:`~mpqp.execution.connection.connections.Provider`
+without contacting any provider; secrets are masked.
+
+.. automodule:: mpqp.execution.connection.connections
 
 Provider-specific parameters
 ----------------------------

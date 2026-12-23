@@ -70,6 +70,16 @@ class AWSBraketRemoteExecutionError(RemoteExecutionError):
     job(s) on the remote Amazon Braket."""
 
 
+class AzureRemoteExecutionError(RemoteExecutionError):
+    """Raised when an error occurred during the remote execution process of
+    job(s) on Azure Quantum."""
+
+
+class IonQRemoteExecutionError(RemoteExecutionError):
+    """Raised when an error occurred during the remote execution process of
+    job(s) on IonQ."""
+
+
 class IBMAccountInitializationMissing(RemoteExecutionError):
     """Raised when the IBM account is not setup while
     information about it is required."""

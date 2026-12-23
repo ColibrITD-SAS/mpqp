@@ -1,4 +1,10 @@
 # pyright: reportUnusedImport=false
+from .connection.connections import (
+    Provider,
+    config_connection,
+    delete_connection,
+    get_connections_info,
+)
 from .devices import (
     ATOSDevice,
     AvailableDevice,

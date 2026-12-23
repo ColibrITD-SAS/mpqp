@@ -17,7 +17,16 @@ from mpqp.tools.errors import QLMRemoteExecutionError
 QLM_connection = None
 
 
-def config_qlm_account(username: str, password: str, global_config: bool) -> bool:
+def config_qlm_account(
+    username: str,
+    password: str,
+    global_config: bool = False,
+    backup_netrc: bool = True,
+    *,
+    persist: bool = True,
+    check: bool = True,
+    overwrite: bool = True,
+) -> None:
     """Configures and saves locally QLM account's information.
 
     Args:
@@ -25,77 +34,105 @@ def config_qlm_account(username: str, password: str, global_config: bool) -> boo
         password: QLM password.
         global_config: If True, this QLM account will be configured to work even
             outside MPQP.
+        backup_netrc: If True and the account is not global, an existing
+            ``~/.netrc`` is renamed to ``~/.netrc_back``, since it would
+            override the configuration.
+        persist: Only ``True`` is supported for QLM.
+        check: If ``True``, the credentials are tested, and the previous
+            configuration is restored if they are refused.
+        overwrite: If ``False``, an already configured account is not replaced.
 
     Raises:
-        QLMRemoteExecutionError: If the account could not be saved.
+        NotImplementedError: If ``persist`` is ``False``.
+        QLMRemoteExecutionError: If the account is already configured and
+            ``overwrite`` is ``False``, if the credentials are refused, or if
+            the account could not be saved.
+
+    Example:
+        >>> config_qlm_account("alice", "my-password")
     """
-    prev_user = get_env_variable("QLM_USER")
-    prev_pass = get_env_variable("QLM_PASSWD")
-    prev_configure = get_env_variable("QLM_CONFIGURED")
-    if prev_configure == "":
-        prev_configure = "False"
+    if not persist:
+        raise NotImplementedError(
+            "QLM accounts can only be saved (persist=True), not kept in memory."
+        )
+    if not overwrite and get_env_variable("QLM_CONFIGURED") == "True":
+        raise QLMRemoteExecutionError(
+            "A QLM account is already configured and overwrite is disabled."
+        )
+
+    if global_config and any(c in username + password for c in "\r\n"):
+        raise QLMRemoteExecutionError(
+            "QLM username and password cannot contain a line break."
+        )
+
     file_content = None
     netrc_path = os.path.expanduser("~") + "/.netrc"
+    renamed = False
+    previous_process_env = {
+        key: os.environ.get(key) for key in ("QLM_USER", "QLM_PASSWD")
+    }
     if global_config:
         try:
-            with open(netrc_path, 'r') as file:
+            with open(netrc_path, "r") as file:
                 file_content = file.read()
-        except:
+        except Exception:
             pass
-
-    save_env_variable("QLM_USER", username)
-    if not global_config:
-        save_env_variable("QLM_PASSWD", password)
 
     try:
         if global_config:
-            print("we are in the global part")
-            with open(netrc_path, "w") as file:
+            fd = os.open(netrc_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as file:
                 file.write(f"""\
 machine qlm35e.neasqc.eu
 login {username}
 password {password}""")
-            # Set the permissions to read and right for user only
             os.chmod(netrc_path, 0o600)
-        else:
-            if os.path.exists(netrc_path):
-                rename_decision = input(
-                    f"'~/.netrc' already exists and will override the configuration. Do you want to rename it in '~/.netrc_back'? [Y/n]"
-                )
-                if rename_decision.lower().strip() in ('', 'y', 'yes'):
-                    os.rename(netrc_path, netrc_path + "_back")
+        elif backup_netrc and os.path.exists(netrc_path):
+            os.rename(netrc_path, netrc_path + "_back")
+            renamed = True
 
-        from qat.qlmaas import (
-            QLMaaSConnection,  # pyright: ignore[reportAttributeAccessIssue]
-        )
+        if check:
+            from qat.qlmaas import (
+                QLMaaSConnection,  # pyright: ignore[reportAttributeAccessIssue]
+            )
 
-        c = QLMaaSConnection(
-            hostname="qlm35e.neasqc.eu",
-            port=443,
-            authentication="password",
-            timeout=2500,
-        )
-        c.create_config()
+            # QLMaaSConnection reads the credentials from the environment first.
+            os.environ["QLM_USER"] = username
+            os.environ["QLM_PASSWD"] = password
+            c = QLMaaSConnection(
+                hostname="qlm35e.neasqc.eu",
+                port=443,
+                authentication="password",
+                timeout=2500,
+            )
+            c.create_config()
 
     except Exception as err:
-        save_env_variable("QLM_USER", prev_user)
-        save_env_variable("QLM_PASSWD", prev_pass)
-        save_env_variable("QLM_CONFIGURED", prev_configure)
         if global_config:
             if file_content is None:
                 try:
                     os.remove(netrc_path)
                 except FileNotFoundError:
-                    print(f"{netrc_path} does not exist.")
+                    pass
             else:
                 with open(netrc_path, "w") as file:
                     file.write(file_content)
-        if "Invalid credential" in str(err):
-            return False
+        elif renamed:
+            os.rename(netrc_path + "_back", netrc_path)
         raise QLMRemoteExecutionError(
             "Error when saving the account.\nTrace: " + str(err)
         )
-    return True
+    finally:
+        for key, value in previous_process_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    save_env_variable("QLM_USER", username)
+    if not global_config:
+        save_env_variable("QLM_PASSWD", password)
+    save_env_variable("QLM_CONFIGURED", "True")
 
 
 def setup_qlm_account() -> tuple[str, list[Any]]:
@@ -117,16 +154,21 @@ def setup_qlm_account() -> tuple[str, list[Any]]:
     )
     global_config = True if global_decision.lower().strip() != "y" else False
 
-    connection_success = config_qlm_account(username, password, global_config)
-    if connection_success:
-        save_env_variable("QLM_CONFIGURED", "True")
+    backup_netrc = True
+    if not global_config and os.path.exists(os.path.expanduser("~") + "/.netrc"):
+        rename_decision = input(
+            "'~/.netrc' already exists and will override the configuration. "
+            "Do you want to rename it in '~/.netrc_back'? [Y/n]"
+        )
+        backup_netrc = rename_decision.lower().strip() in ("", "y", "yes")
 
-    if connection_success:
-        return "QLM account correctly configured", []
-    else:
-        print(colored("Wrong credential", "red"))
+    try:
+        config_qlm_account(username, password, global_config, backup_netrc)
+    except QLMRemoteExecutionError as err:
+        print(colored(str(err), "red"))
         getpass("Press 'Enter' to continue")
         return "", []
+    return "QLM account correctly configured", []
 
 
 def get_all_job_ids() -> list[str]:
@@ -148,38 +190,33 @@ def get_all_job_ids() -> list[str]:
     return []
 
 
-def delete_qlm_account() -> tuple[str, list[Any]]:
-    """Deletes the locally stored QLM account configuration."""
+def delete_qlm_account(remove_netrc: bool = False) -> tuple[str, list[Any]]:
+    """Deletes the locally stored QLM account configuration. Does nothing if no
+    account is configured.
+
+    Args:
+        remove_netrc: If True, ``~/.netrc`` is also removed.
+
+    Example:
+        >>> delete_qlm_account(remove_netrc=True)
+    """
     global QLM_connection
 
-    decision = input(
-        colored(
-            "This will delete the local QLM account configuration. Continue? [y/N] ",
-            "yellow",
-        )
-    )
-    if decision.lower().strip() != "y":
-        return "Canceled.", []
+    if get_env_variable("QLM_CONFIGURED") != "True":
+        return "QLM account is not configured.", []
 
     netrc_path = os.path.expanduser("~") + "/.netrc"
-    try:
-        if os.path.exists(netrc_path):
-            remove_decision = input(
-                "'~/.netrc' exists. Do you want to remove it? [y/N] "
-            )
-            if remove_decision.lower().strip() == "y":
-                os.remove(netrc_path)
-    except Exception as err:
-        print(colored(f"Could not remove ~/.netrc: {err}", "red"))
+    if remove_netrc and os.path.exists(netrc_path):
+        try:
+            os.remove(netrc_path)
+        except Exception as err:
+            print(colored(f"Could not remove ~/.netrc: {err}", "red"))
 
     save_env_variable("QLM_USER", "")
     save_env_variable("QLM_PASSWD", "")
     save_env_variable("QLM_CONFIGURED", "False")
 
     QLM_connection = None
-
-    print(colored("QLM account deleted.", "green"))
-    input("Press 'Enter' to continue")
     return "QLM account deleted", []
 
 

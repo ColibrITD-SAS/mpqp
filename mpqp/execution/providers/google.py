@@ -447,10 +447,12 @@ def run_google_remote(job: Job) -> Result:
         assert isinstance(job_CirqCircuit, CirqCircuit)
 
     if job.device.is_ionq():
-        from mpqp.environment.env_manager import load_env_variables
+        from mpqp.environment.env_manager import get_env_variable
 
-        load_env_variables()
-        service = ionq.Service(default_target=job.device.value)
+        service = ionq.Service(
+            api_key=get_env_variable("IONQ_TOKEN") or None,
+            default_target=job.device.value,
+        )
         if job.job_type == JobType.SAMPLE:
             if TYPE_CHECKING:
                 assert isinstance(job.measure, BasisMeasure)
