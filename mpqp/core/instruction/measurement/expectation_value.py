@@ -666,7 +666,6 @@ class ExpectationMeasure(Measure):
         Returns:
             A list regrouping all the PauliStringMonomials across all Observables of this ExpectationMeasure.
         """
-        monomials: set[PauliStringMonomial] = set()
         if any(not obs.is_pauli_set for obs in self.observables):
             from warnings import warn
 

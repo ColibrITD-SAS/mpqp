@@ -648,7 +648,6 @@ class CircuitBinding:
     ) -> (
         list[tuple[EstimatorPubLike, list[ExecutionContext]]]
         | tuple[ProgramSet, list[ProgramSetContext]]
-        | tuple[ProgramSet, list[Any]]
         | list[TranslatedBindingExecutionGroup]
     ): ...
     def to_other_device(
