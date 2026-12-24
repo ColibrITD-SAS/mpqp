@@ -46,18 +46,24 @@ def test_nested_optimization_checks_measurements_at_every_level(
             Observable(pZ), optimize_measurement=inner_enabled
         ),
     )
-    mixed = CircuitBinding([measured, CircuitBinding(QCircuit(1))])
-    # This intermediate binding is classified as STATE_VECTOR, but still
-    # contains a measurement that must contribute its optimization flag.
-    assert mixed.job_type == JobType.STATE_VECTOR
+    # Mixing measured and unmeasured bindings is only allowed at a level that
+    # carries its own measurements; flags from every level must be combined.
     binding = CircuitBinding(
-        mixed,
+        [measured, CircuitBinding(QCircuit(1))],
         measurements=ExpectationMeasure(
             Observable(pZ), optimize_measurement=outer_enabled
         ),
     )
-
+    assert binding.job_type == JobType.OBSERVABLE
     assert binding.all_measurement_optimized is expected
+
+
+def test_binding_rejects_mixing_measured_and_unmeasured_without_measurements():
+    measured = CircuitBinding(
+        QCircuit(1), measurements=ExpectationMeasure(Observable(pZ))
+    )
+    with pytest.raises(ValueError, match="same job type"):
+        CircuitBinding([measured, CircuitBinding(QCircuit(1))])
 
 
 def test_unmeasured_binding_does_not_request_measurement_optimization():
