@@ -359,3 +359,11 @@ def test_to_other_language_tket_explicit_targets():
     )
 
     assert observable.to_other_language(Language.TKET, targets=[2, 1, 0]) == expected
+
+
+def test_get_all_monomials_deduplicates_by_pauli_string():
+    measure = ExpectationMeasure(
+        [Observable(2 * pZ @ pI + pX @ pX), Observable(3 * pZ @ pI)], shots=10
+    )
+    names = [monom.name for monom in measure.get_all_monomials()]
+    assert sorted(names) == ["pX@pX", "pZ@pI"]

@@ -55,6 +55,8 @@ from mpqp.execution.devices import AvailableDevice, AWSDevice, IBMDevice
 if TYPE_CHECKING:
     from qiskit_aer import AerSimulator
 
+    from mpqp.noise.noise_model import NoiseModel
+
 
 def create_binding_execution_circuit(
     circuit: QCircuit, measurement: Optional[Measure]
@@ -171,11 +173,14 @@ def __translate_binding_circuits(
     result: dict[int, Any] = {},
     skip_pre_measure: bool = False,
     backend_sim: Optional["AerSimulator"] = None,
+    noises: Optional[list["NoiseModel"]] = None,
 ):
     """Recursively translate each circuit in ``cb`` and store its translation in ``result``."""
     for circuit in cb.circuits:
         if isinstance(circuit, CircuitBinding):
-            __translate_binding_circuits(circuit, device, result)
+            __translate_binding_circuits(
+                circuit, device, result, skip_pre_measure, backend_sim, noises
+            )
         else:
             if result.get(id(circuit)) is not None:
                 from warnings import warn
@@ -186,9 +191,9 @@ def __translate_binding_circuits(
 
             else:
                 if isinstance(device, AWSDevice):
-                    if cb.noises:
+                    if noises:
                         translated_circuit = (
-                            circuit + QCircuit(cb.noises)
+                            circuit + QCircuit(noises)
                         ).to_other_device(device)
                     else:
                         translated_circuit = circuit._transpilation_template_for_device(  # pyright: ignore[reportPrivateUsage]
@@ -262,7 +267,9 @@ def translate_binding_circuits(
         A dictionary mapping each original circuit's :func:`id` to its provider
         translation.
     """
-    return __translate_binding_circuits(cb, device, {}, skip_pre_measure, backend_sim)
+    return __translate_binding_circuits(
+        cb, device, {}, skip_pre_measure, backend_sim, cb.noises
+    )
 
 
 def translate_binding_measurements(

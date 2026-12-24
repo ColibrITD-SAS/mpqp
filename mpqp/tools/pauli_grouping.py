@@ -1,14 +1,18 @@
 from __future__ import annotations
-from typing import Optional
+
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 import numpy.typing as npt
 
 from mpqp.core.instruction.instruction import Instruction
+from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
 from mpqp.core.instruction.measurement.pauli_string import (
     CommutingTypes,
     PauliStringMonomial,
 )
+from mpqp.execution.job import Job, JobStatus
+from mpqp.execution.result import Result
 
 
 def find_qubitwise_rotations(
@@ -89,12 +93,131 @@ def pauli_grouping_greedy(
     return groups
 
 
-def pauli_monomial_eigenvalues(monom: PauliStringMonomial) -> npt.NDArray[np.float64]:
-    result = np.array([1], dtype=np.float64)
-    for atom in monom.atoms:
-        result = np.kron(result, atom.eigen_values)
-    return result  # pyright: ignore[reportReturnType]
+def pauli_monomial_eigenvalues(monom: PauliStringMonomial) -> npt.NDArray[np.int8]:
+    """Returns the eigenvalues of a Pauli monomial as a numpy array."""
+    import numpy as np
+
+    first_half = np.array([1], dtype=np.int8)
+    n = len(monom.atoms) // 2
+    for i in range(n):
+        first_half = np.kron(first_half, monom.atoms[i].eigen_values)
+    second_half = np.array([1], dtype=np.int8)
+    for j in range(n, len(monom.atoms)):
+        second_half = np.kron(second_half, monom.atoms[j].eigen_values)
+    return np.kron(first_half, second_half)
 
 
 def full_commutation_pauli_grouping_ibm_clique(monomials: list[PauliStringMonomial]):
-    pass
+    raise NotImplementedError
+
+
+def reconstruct_full_counts(counts: dict[str, float], length: int):
+    """Helper function for Braket's pauli grouping.
+    When a count is requested from Braket it only outputs states that were measured.
+
+    Args:
+        counts: dictionary taking as keys the binary state that was measured
+        length: size of the counts to be reconstructed, should be 2^nb_qubits in most cases.
+    """
+    sorted_values: list[float] = []
+    state_bit_length = length.bit_length() - 1
+    for i in range(length):
+        binary_state = bin(i)[2:].zfill(state_bit_length)
+        if binary_state in counts:
+            sorted_values.append(counts[binary_state].real)
+        else:
+            sorted_values.append(0)
+    return sorted_values
+
+
+def build_pauli_monomial_expectation_value(
+    counts: list[float],
+    monomial_eigenvalues: dict[str, npt.NDArray[np.int8]],
+    nb_shots: int = 0,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Compute unit-coefficient Pauli expectations and standard errors.
+
+    Args:
+        counts: Probabilities in computational-basis order.
+        monomial_eigenvalues: Eigenvalues of each unit-coefficient Pauli monomial
+            in the same basis order.
+        nb_shots: Number of measurement shots, or zero for exact probabilities.
+
+    Returns:
+        The expectation and standard error of the estimated mean for each
+        unit-coefficient monomial. Standard errors are computed as
+        ``sqrt(max(0, 1 - mean**2) / nb_shots)``. Exact expectations have zero
+        standard error.
+    """
+
+    exp_values: dict[str, float] = {}
+    error: dict[str, float] = {}
+    import math
+
+    for name, e in monomial_eigenvalues.items():
+        local_exp_value = np.dot(np.array(counts), e)
+        exp_values.update({name: local_exp_value})
+        standard_error = (
+            math.sqrt(max(0.0, 1.0 - local_exp_value**2) / nb_shots)
+            if nb_shots != 0
+            else 0.0
+        )
+        error.update({name: standard_error})
+    return (exp_values, error)
+
+
+def build_pauli_grouping_result(
+    job: Job, expectation_values: dict[str, float], variance: Optional[dict[str, Any]]
+) -> Result:
+    """Build observable results while retaining per-monomial standard errors.
+
+    Args:
+        job: Observable job associated with the result.
+        expectation_values: Expectations of unit-coefficient Pauli monomials,
+            keyed by monomial name.
+        variance: Per-monomial standard errors keyed by the same names, or ``None``
+            when unavailable.
+
+    Returns:
+        A result containing the observable expectations. A single-term observable
+        has a scalar standard error; a multi-term observable retains its errors
+        keyed by unit-coefficient monomial. These errors are not the combined
+        uncertainty of each weighted observable. Unavailable errors are
+        represented by ``None``.
+    """
+    results, errors = {}, {}
+    if TYPE_CHECKING:
+        assert isinstance(job.measure, ExpectationMeasure)
+    for i, obs in enumerate(job.measure.observables):
+        string = obs.pauli_string
+        local: float = 0.0
+        for monoms in string.monomials:
+            if TYPE_CHECKING:
+                assert isinstance(monoms.coef, (int, float))
+            local += expectation_values[str(monoms.name)] * monoms.coef
+        obs_name = obs.label
+        if obs_name is None:
+            obs_name = f"observable_{i}"
+        if variance is None:
+            local_error = None
+        else:
+            local_errors = {
+                str(monom.name): variance[str(monom.name)] for monom in string.monomials
+            }
+            local_error = (
+                next(iter(local_errors.values()))
+                if len(local_errors) == 1
+                else local_errors
+            )
+        results.update({obs_name: local})
+        errors.update({obs_name: local_error})
+    job.status = JobStatus.DONE
+    if len(results) == 1:
+        name = list(results.keys())[0]
+        return Result(
+            job,
+            results[name],
+            errors=errors[name],
+            shots=job.measure.shots,
+        )
+    return Result(job, results, errors=errors, shots=job.measure.shots)

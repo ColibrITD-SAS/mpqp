@@ -51,6 +51,38 @@ if TYPE_CHECKING:
     from braket.program_sets import ProgramSet
 
 
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize(
+    "observables", [[Observable(pZ)], [Observable(pZ), Observable(pX)]]
+)
+def test_grouped_sampling_preserves_unknown_variance(observables: list[Observable]):
+    result = run(
+        QCircuit([H(0), ExpectationMeasure(observables, shots=100)]),
+        AWSDevice.BRAKET_LOCAL_SIMULATOR,
+    )
+
+    assert result.error is not None
+    if len(observables) == 1:
+        assert isinstance(result.error, float | int)
+    else:
+        assert isinstance(result.error, dict)
+        assert all(error is not None for error in result.error.values())
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize(
+    "circuit",
+    [
+        QCircuit([H(2)]),
+        QCircuit([H(0), H(2)]),
+        QCircuit([H(0), CNOT(1, 3), H(2)]),
+        QCircuit([H(2)], nb_qubits=5),
+    ],
+)
+def test_braket_non_contiguous_qubits(circuit: QCircuit):
+    run(circuit, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+
 @pytest.fixture
 def local_braket_remote(monkeypatch: pytest.MonkeyPatch) -> Mock:
     from braket.circuits import Circuit
@@ -524,20 +556,6 @@ def test_generate_braket_job_preserves_matrix_observable_representation():
             np.array([[0, 1], [1, 0]], dtype=np.complex128),
         ),
     )
-
-
-@pytest.mark.provider("braket")
-@pytest.mark.parametrize(
-    "circuit",
-    [
-        QCircuit([H(2)]),
-        QCircuit([H(0), H(2)]),
-        QCircuit([H(0), CNOT(1, 3), H(2)]),
-        QCircuit([H(2)], nb_qubits=5),
-    ],
-)
-def test_braket_non_contiguous_qubits(circuit: QCircuit):
-    run(circuit, AWSDevice.BRAKET_LOCAL_SIMULATOR)
 
 
 @pytest.mark.provider("braket")

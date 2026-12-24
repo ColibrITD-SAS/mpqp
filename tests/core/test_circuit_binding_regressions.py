@@ -1,6 +1,7 @@
 from copy import deepcopy
 from importlib import import_module
 from itertools import permutations, product
+from typing import Any, Optional, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -12,9 +13,9 @@ from mpqp import (
     BasisMeasure,
     ExpectationMeasure,
     IBMDevice,
+    QUANTINUUMDevice,
     Observable,
     QCircuit,
-    QUANTINUUMDevice,
     Ry,
     Rz,
     X,
@@ -24,11 +25,157 @@ from mpqp import (
     run,
 )
 from mpqp.core.binding import BindingMode, CircuitBinding
+from mpqp.core.instruction.gates.native_gates import Y, Z
 from mpqp.core.instruction.measurement.measure import Measure
 from mpqp.execution.devices import AvailableDevice
 from mpqp.execution.job import Job, JobType
 from mpqp.execution.providers.providers_params import QiskitParams
 from mpqp.execution.result import BatchResult, Result, StateVector
+
+
+@pytest.mark.parametrize(
+    "inner_enabled, outer_enabled, expected",
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_nested_optimization_checks_measurements_at_every_level(
+    inner_enabled: bool, outer_enabled: bool, expected: bool
+):
+    measured = CircuitBinding(
+        QCircuit(1),
+        measurements=ExpectationMeasure(
+            Observable(pZ), optimize_measurement=inner_enabled
+        ),
+    )
+    # Mixing measured and unmeasured bindings is only allowed at a level that
+    # carries its own measurements; flags from every level must be combined.
+    binding = CircuitBinding(
+        [measured, CircuitBinding(QCircuit(1))],
+        measurements=ExpectationMeasure(
+            Observable(pZ), optimize_measurement=outer_enabled
+        ),
+    )
+    assert binding.job_type == JobType.OBSERVABLE
+    assert binding.all_measurement_optimized is expected
+
+
+def test_binding_rejects_mixing_measured_and_unmeasured_without_measurements():
+    measured = CircuitBinding(
+        QCircuit(1), measurements=ExpectationMeasure(Observable(pZ))
+    )
+    with pytest.raises(ValueError, match="same job type"):
+        CircuitBinding([measured, CircuitBinding(QCircuit(1))])
+
+
+def test_unmeasured_binding_does_not_request_measurement_optimization():
+    assert not CircuitBinding(CircuitBinding(QCircuit(1))).all_measurement_optimized
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize("optimize_measurement", [False, True])
+def test_outer_noise_reaches_nested_braket_bindings(optimize_measurement: bool):
+    from mpqp.noise import BitFlip
+
+    circuit = QCircuit([X(0)])
+    nested = CircuitBinding(CircuitBinding(circuit))
+    binding = CircuitBinding(
+        nested,
+        measurements=ExpectationMeasure(
+            Observable(pZ), shots=1000, optimize_measurement=optimize_measurement
+        ),
+        noises=[BitFlip(0.5, [0])],
+    )
+
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    # A 50% bit flip after X produces equal populations of |0> and |1>.
+    assert result.results[0].expectation_values == pytest.approx(0.0, abs=0.2)
+    assert circuit.noises == []
+    assert nested.noises is None
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize("mode", list(BindingMode))
+def test_outer_measurement_keeps_nested_parameter_sweep_grouped(mode: BindingMode):
+    theta = Symbol("theta")
+    sweep = CircuitBinding(
+        CircuitBinding(
+            QCircuit([Ry(theta, 0), X(1)]),
+            values=[{"theta": 0.0}, {"theta": np.pi}],
+            mode=mode,
+        ),
+        mode=mode,
+    )
+    binding = CircuitBinding(
+        sweep,
+        measurements=ExpectationMeasure(
+            [Observable(pZ @ pI, label="ZI"), Observable(pI @ pZ, label="IZ")],
+            shots=100,
+        ),
+        mode=mode,
+    )
+
+    assert not sweep.all_measurement_optimized
+    assert binding.all_measurement_optimized
+    program_set, _ = binding.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    assert program_set.total_executables == 2
+    assert [r.expectation_values for r in result.results] == [
+        {"ZI": 1.0, "IZ": -1.0},
+        {"ZI": -1.0, "IZ": -1.0},
+    ]
+    assert sweep.job_type == JobType.STATE_VECTOR
+    assert sweep.measurements is None
+
+
+def _expectation_confidence_radius(
+    observable: Observable, shots: int, alpha: float = 1e-3
+) -> float:
+    """Bound the difference between two independently sampled expectations."""
+    monomials = observable.pauli_string.monomials
+    coefficient_norm = sum(
+        abs(complex(cast(complex, monomial.coef))) for monomial in monomials
+    )
+    # Apply Hoeffding to every Pauli term in both executions, then use a union
+    # bound and the triangle inequality for the observable's weighted sum.
+    return float(
+        2
+        * coefficient_norm
+        * np.sqrt(2 * np.log(4 * max(1, len(monomials)) / alpha) / shots)
+    )
+
+
+def _assert_expectations_in_confidence_interval(first: Result, second: Result) -> None:
+    first_measure = first.job.measure
+    second_measure = second.job.measure
+    assert isinstance(first_measure, ExpectationMeasure)
+    assert isinstance(second_measure, ExpectationMeasure)
+    assert first_measure.shots == second_measure.shots
+
+    first_values = first.expectation_values
+    second_values = second.expectation_values
+    if isinstance(first_values, dict):
+        assert isinstance(second_values, dict)
+        assert first_values.keys() == second_values.keys()
+        observables_and_values = [
+            (
+                observable,
+                first_values[observable.label or f"observable_{index}"],
+                second_values[observable.label or f"observable_{index}"],
+            )
+            for index, observable in enumerate(first_measure.observables)
+        ]
+    else:
+        assert isinstance(first_values, float)
+        assert isinstance(second_values, float)
+        observables_and_values = [
+            (first_measure.observables[0], first_values, second_values)
+        ]
+
+    for observable, first_value, second_value in observables_and_values:
+        assert abs(first_value - second_value) <= _expectation_confidence_radius(
+            observable, first_measure.shots
+        )
 
 
 @pytest.mark.parametrize(
@@ -471,16 +618,94 @@ def test_grouped_pub_without_parameters_and_ragged_observables():
     assert result.results[1].expectation_values == pytest.approx({"Z": -1, "X": 0})
 
 
-@pytest.mark.provider("qiskit")
-def test_binding_preserves_pre_measurement_basis():
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(IBMDevice.AER_SIMULATOR, marks=pytest.mark.provider("qiskit")),
+        pytest.param(
+            AWSDevice.BRAKET_LOCAL_SIMULATOR, marks=pytest.mark.provider("braket")
+        ),
+        pytest.param(
+            QUANTINUUMDevice.TKET_AER_SIMULATOR,
+            marks=pytest.mark.provider("quantinuum"),
+        ),
+    ],
+)
+def test_binding_preserves_pre_measurement_basis(device: IBMDevice | AWSDevice):
     from mpqp import H
     from mpqp.core.instruction.measurement.basis import HadamardBasis
 
     measure = BasisMeasure(shots=16, basis=HadamardBasis())
     binding = CircuitBinding(QCircuit([H(0)]), measurements=measure)
-    result = run(binding, IBMDevice.AER_SIMULATOR)
+    result = run(binding, device)
     assert isinstance(result, BatchResult)
     assert result.results[0].counts == [16, 0]
+
+
+def _hadamard_measurement_cases():
+    from mpqp import H
+
+    # (preparation, nb_qubits, targets, expected bitstring)
+    # Each preparation produces an eigenvector of the X basis, so the expected
+    # outcome is deterministic. A measurement performed in the computational
+    # basis instead returns uniformly random bits.
+    return [
+        pytest.param([H(0), H(1)], 2, [0, 1], "00", id="plus-plus"),
+        pytest.param([X(0), H(0), H(1)], 2, [0, 1], "10", id="minus-plus"),
+        pytest.param([X(0), X(1), X(2), H(2)], 3, [2], "1", id="subset-of-register"),
+    ]
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize(
+    "preparation, nb_qubits, targets, expected", _hadamard_measurement_cases()
+)
+def test_braket_binding_measures_in_hadamard_basis(
+    preparation: list[Any], nb_qubits: int, targets: list[int], expected: str
+):
+    from mpqp import HadamardBasis
+
+    shots = 32
+    expected_counts = [0] * 2 ** len(targets)
+    expected_counts[int(expected, 2)] = shots
+
+    # Reference: the same measurement outside of a binding.
+    reference = run(
+        QCircuit(
+            [*preparation, BasisMeasure(targets, shots=shots, basis=HadamardBasis())],
+            nb_qubits=nb_qubits,
+        ),
+        AWSDevice.BRAKET_LOCAL_SIMULATOR,
+    )
+    assert isinstance(reference, Result)
+    assert reference.counts == expected_counts
+
+    binding = CircuitBinding(
+        QCircuit(preparation, nb_qubits=nb_qubits),
+        measurements=BasisMeasure(targets, shots=shots, basis=HadamardBasis()),
+    )
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert isinstance(result, BatchResult)
+    assert result.results[0].counts == expected_counts
+
+
+@pytest.mark.provider("braket")
+def test_braket_binding_sweep_keeps_measurement_basis_per_row():
+    from mpqp import HadamardBasis
+
+    shots = 64
+    theta = Symbol("theta")
+    # Ry(pi/2)|0> = |+> and Ry(-pi/2)|0> = |->: outcomes 0 then 1 in the X basis.
+    # The two rows share one circuit, so Braket packs them into a single
+    # program with two input sets.
+    binding = CircuitBinding(
+        QCircuit([Ry(theta, 0)]),
+        values=[{theta: np.pi / 2}, {theta: -np.pi / 2}],
+        measurements=BasisMeasure([0], shots=shots, basis=HadamardBasis()),
+    )
+    result = run(binding, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert isinstance(result, BatchResult)
+    assert [r.counts for r in result.results] == [[shots, 0], [0, shots]]
 
 
 @pytest.mark.provider("qiskit")
@@ -754,3 +979,45 @@ def test_interleaved_parameterized_circuits_keep_input_order():
     result = run(binding, IBMDevice.AER_SIMULATOR)
     assert len(result.results) == 3
     assert [r.expectation_values for r in result.results] == pytest.approx([1, 1, -1])
+
+
+@pytest.mark.provider("braket")
+@pytest.mark.parametrize("params", [None, {"a": 1, "b": 2}, {"a": 1, "b": 2, "c": 3}])
+def test_optimized_measurements_preserve_binding_results_order(
+    params: Optional[dict[str, Any]],
+):
+    c = QCircuit([X(0), Z(1), Y(2)])
+    m1 = ExpectationMeasure(
+        [Observable(pZ @ pI @ pI), Observable(pI @ pZ @ pI), Observable(pI @ pI @ pZ)],
+        shots=1000,
+    )
+    m2 = ExpectationMeasure(
+        [Observable(pZ @ pI @ pI), Observable(pI @ pZ @ pI), Observable(pI @ pI @ pZ)],
+        shots=1000,
+        optimize_measurement=False,
+    )
+
+    binding_with = CircuitBinding(
+        [c],
+        values=params,
+        measurements=m1,
+        mode=BindingMode.ZIP,
+    )
+
+    binding_without = CircuitBinding(
+        [c],
+        values=params,
+        measurements=m2,
+        mode=BindingMode.ZIP,
+    )
+
+    result_with = run(binding_with, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    result_without = run(binding_without, AWSDevice.BRAKET_LOCAL_SIMULATOR)
+
+    ps1, _ = binding_with.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    ps2, _ = binding_without.to_other_device(AWSDevice.BRAKET_LOCAL_SIMULATOR)
+    assert ps1.total_executables != ps2.total_executables
+
+    assert len(result_with.results) == len(result_without.results)
+    for r_with, r_without in zip(result_with.results, result_without.results):
+        _assert_expectations_in_confidence_interval(r_with, r_without)

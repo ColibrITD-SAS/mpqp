@@ -1,5 +1,6 @@
 import sys
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -25,6 +26,32 @@ from mpqp.translation.qasm.qasm_to_cirq import qasm2_to_cirq_Circuit
 
 if TYPE_CHECKING:
     from cirq.circuits.circuit import Circuit
+
+
+@pytest.mark.provider("cirq")
+@pytest.mark.parametrize("optimized, shots", [(True, 0), (True, 1000), (False, 1000)])
+def test_single_observable_reports_standard_error(shots: int, optimized: bool):
+    from cirq.sim.sparse_simulator import Simulator
+
+    circuit = QCircuit(
+        [
+            H(0),
+            ExpectationMeasure(
+                Observable(pZ), shots=shots, optimize_measurement=optimized
+            ),
+        ]
+    )
+    with patch("cirq.sim.sparse_simulator.Simulator", return_value=Simulator(seed=42)):
+        result = run(circuit, GOOGLEDevice.CIRQ_LOCAL_SIMULATOR)
+
+    mean = result.expectation_values
+    assert isinstance(mean, float)
+    # For Pauli outcomes +/-1, the unbiased variance of the sample mean is
+    # (1 - mean**2) / (shots - 1). The standard error is its square root.
+    expected_error = 0.0 if shots == 0 else np.sqrt((1 - mean**2) / (shots - 1))
+    assert isinstance(result.error, float | int)
+    assert result.error == pytest.approx(expected_error)
+    assert result.shots == shots
 
 
 @pytest.mark.provider("cirq")

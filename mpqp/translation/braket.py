@@ -1,11 +1,17 @@
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
-from warnings import warn
+"""
+This module contains all of the translation functions to convert objects from mpqp to braket and braket to mpqp.
+These functions include:
+ - QCircuit to braket Circuit (:func:`~mpqp.translation.braket.mpqp_to_braket`)
+ - braket Circuit to QCircuit (:func:`~mpqp.translation.braket.braket_to_mpqp`)
+ - CircuitBinding to braket ProgramSet (:func:`~mpqp.translation.braket.circuitbinding_to_programset`)
 
-from mpqp.core.instruction.gates.gate import Gate
-from mpqp.core.instruction.gates.gate_decomposition import resolve_gate
+.. note::
+    For the translation to ProgramSet this module also creates an associated class :class:`~mpqp.translation.braket.ProgramSetContext`
+    that is used to reconstruct results of a ProgramSet run to MPQP's :class:`~mpqp.execution.result.Result`.
+"""
+
+from __future__ import annotations
+
 from mpqp.environment.var_cache import (
     _INSTALLED_MPQP_PROVIDERS,  # pyright: ignore[reportPrivateUsage]
 )
@@ -14,23 +20,72 @@ from mpqp.environment.var_cache import (
 )
 
 if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
-    from braket.circuits import Circuit as braket_Circuit
-    from braket.circuits import Observable as BraketObservable
-    from braket.program_sets import CircuitBinding as BraketBinding
+    from dataclasses import dataclass, field
+    from typing import (
+        TYPE_CHECKING,
+        Any,
+        Optional,
+    )
+    from warnings import warn
 
-    from mpqp.core.binding import BindingExecution, BindingParameters
+    from mpqp.core._types import BindingParameters
+    from mpqp.core.binding import BindingExecution
     from mpqp.core.circuit import QCircuit
     from mpqp.core.instruction.measurement.expectation_value import ExpectationMeasure
     from mpqp.core.instruction.measurement.measure import Measure
 
     if TYPE_CHECKING:
+        import numpy as np
+        import numpy.typing as npt
+        from braket.circuits import Circuit as BraketCircuit
+        from braket.program_sets import CircuitBinding as BraketBinding
         from braket.program_sets import ProgramSet
 
+        from mpqp import Gate
         from mpqp.core.binding import CircuitBinding
+        from mpqp.core.instruction.measurement.pauli_string import PauliStringMonomial
         from mpqp.execution.devices import AWSDevice
+        from braket.circuits import Observable as BraketObservable
 
-    def braket_to_mpqp(qcircuit: "braket_Circuit") -> "QCircuit":
+    @dataclass(frozen=True)
+    class ProgramSetContext:
+        """Provider result locations for one logical binding execution.
 
+        ``result_index`` contains pairs of program-entry and execution indices.
+        Grouped measurements have one location and eigenvalue dictionary per
+        Pauli group. Native measurements have one location per Pauli term;
+        ``executable_spans`` partitions those terms into the original observables.
+
+        Contexts retain binding order when provider entries are packed together.
+        Eigenvalue arrays are shared within a translation.
+        """
+
+        """MPQP circuit to be executed"""
+        circuit: QCircuit
+
+        """Optional measurement with which the circuit will be executed."""
+        measurement: Optional[Measure]
+
+        """Parameters with which the circuit will be executed."""
+        values: Optional[BindingParameters]
+
+        """Provider entry and execution indices for the required measurement results."""
+        result_index: list[tuple[int, int]] = field(default_factory=list)
+
+        """True if the entry is part of a grouped Pauli measurement, False otherwise."""
+        optimized: bool = False
+
+        """If optimized, store the eigenvalues of the Pauli monomials used to compute the expectation value."""
+        eigenvalues: Optional[list[dict[str, npt.NDArray[np.int8]]]] = field(
+            default_factory=list
+        )
+
+        """If not optimized, store the number of monomials of all of the individual PauliStrings in the measure."""
+        executable_spans: list[int] = field(default_factory=list)
+
+    def braket_to_mpqp(qcircuit: "BraketCircuit") -> "QCircuit":
+
+        from braket.circuits import Circuit as BraketCircuit
         from braket.circuits.serialization import IRType
         from braket.ir.openqasm.program_v1 import Program
 
@@ -39,7 +94,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.translation.qasm.qasm_to_braket import braket_noise_to_mpqp
         from mpqp.translation.qasm.qasm_to_mpqp import qasm2_parse
 
-        assert isinstance(qcircuit, braket_Circuit)
+        assert isinstance(qcircuit, BraketCircuit)
         remove_measure = True
         for instr in qcircuit.instructions:
             if instr.operator.name == "Measure":
@@ -82,7 +137,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         circuit: QCircuit,
         skip_pre_measure: bool = False,
         skip_measurements: bool = False,
-    ) -> braket_Circuit:
+    ) -> BraketCircuit:
         """Translate a MPQP circuit to a Braket equivalent.
 
         Note:
@@ -133,6 +188,9 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
         from mpqp.execution.providers.aws import apply_noise_to_braket_circuit
 
         instructions = circuit.with_measurement(deep_copy=False)
+        from braket.circuits import Circuit as BraketCircuit
+
+        from mpqp.core.instruction.gates.gate_decomposition import resolve_gate
 
         if len(circuit.noises) != 0:
             if any(isinstance(instr, CRk) for instr in instructions):
@@ -141,7 +199,7 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
                     "an error on AWS Braket side."
                 )
 
-        braket_circuit = braket_Circuit()
+        braket_circuit = BraketCircuit()
 
         # If the number of qubits are defined by the user, we ensure that every qubits are used.
         # Otherwise the circuit can remain non continuous.
@@ -211,472 +269,420 @@ if InstalledProviders.BRAKET in _INSTALLED_MPQP_PROVIDERS:
             braket_circuit.add_instruction(Instruction(GPhase(circuit.input_g_phase)))
         return braket_circuit
 
-    def _grouped_cb_to_programset(
-        binding: "CircuitBinding",
-        device: "AWSDevice",
-        *,
-        resolved: "list[BindingExecution] | None" = None,
-    ) -> "tuple[ProgramSet, list[list[tuple[QCircuit, Measure | None, BindingParameters | None, int, int, int | None]]]]":
-        """Translate a binding while sharing one Braket program per circuit.
-
-        The MPQP binding is expanded once, then executions are grouped by
-        circuit and by their observable layout. Parameter sets whose
-        observable layouts match are represented by one Braket
-        :class:`CircuitBinding`. ZIP layouts that are not Cartesian remain in
-        separate entries so Braket cannot introduce extra executions.
-
-        Args:
-            binding: Binding containing the circuits, values and measurements.
-            device: AWS device targeted by the program set.
-            resolved: Executions already resolved for this run. When omitted,
-                the binding is resolved during translation.
-
-        Returns:
-            The grouped program set and one ordered context list per program
-            entry. Each context tuple stores the executable span, MPQP result
-            index and, for expectation measurements, observable index needed
-            to reconstruct the original results.
+    def _group_measurement_circuit(
+        measurement: ExpectationMeasure,
+        group: list[PauliStringMonomial],
+        nb_qubits: int,
+    ) -> BraketCircuit:
+        """Helper function destined to CircuitBinding to ProgramSet translation in the case of Manual Pauli grouping.
+        It builds the basis rotation and computational-basis measurement circuit to be stored later in the ProgramSetContext.
         """
 
-        # Note: the following function was made with help of chatGPT.
-        # It combined elements from the previous version of this function and the qiskit's pubs translation.
-        # Due to Braket splitting the execution of Sums (multiple monomials observable) we need to keep a LOT of information
-        # to be able to group up the executions into single Jobs then Results.
-        # This means that this function creates and handle crazy big datatypes to be able to group up bindings so that we have the best possible result.
-        # It uses a LOT of ints to track different infos (observable's spans, result indexes or various ids of measurements and parameters).
-        # I did my best to document the whole process but the code is still fairly confusing.
-        from collections import OrderedDict
-        from numbers import Real
+        from mpqp.core.instruction.measurement import BasisMeasure
+        from mpqp.core.instruction.measurement.pauli_string import CommutingTypes
+        from mpqp.core.languages import Language
+        from mpqp.tools.pauli_grouping import find_qubitwise_rotations
 
-        from braket.circuits.observables import Sum
-        from braket.program_sets import ProgramSet
-
-        from mpqp.core import Language, QCircuit
-        from mpqp.core.instruction import BasisMeasure
-
-        if binding.shots == 0:
-            raise ValueError("Braket's ProgramSets are not available with shots at 0.")
-
-        def parameter_key(
-            values: BindingParameters | None,
-        ) -> tuple[tuple[str, str], ...] | None:
-            """Build a stable identity key for an MPQP parameter mapping.
-
-            Args:
-                values: Parameter mapping attached to one unrolled execution,
-                    or ``None`` for a non-parametric execution.
-
-            Returns:
-                A sorted tuple based on parameter names and value
-                representations. ``None`` is preserved as its own key.
-
-            Note:
-                ``repr`` is used only for grouping. The original values are
-                retained unchanged in the result reconstruction context.
-            """
-            if values is None:
-                return None
-            return tuple(
-                sorted((str(key), repr(value)) for key, value in values.items())
+        if measurement.commuting_type != CommutingTypes.QUBITWISE:
+            raise NotImplementedError(
+                "Braket Pauli grouping currently supports only qubit-wise "
+                "commuting groups."
             )
 
-        def braket_values(values: BindingParameters) -> dict[str, float]:
-            """Convert MPQP parameter values to a Braket input mapping.
+        pre_measure = QCircuit(
+            find_qubitwise_rotations(group, measurement.targets)
+            + [BasisMeasure(targets=measurement.targets, shots=measurement.shots)],
+            nb_qubits=nb_qubits,
+        ).to_other_language(Language.BRAKET)
+        return pre_measure
 
-            Args:
-                values: Numeric values keyed by MPQP strings or symbolic
-                    expressions.
+    def _braket_values(values: BindingParameters) -> dict[str, float]:
+        """Helper function destined to CircuitBinding to ProgramSet translation.
+        Convert MPQP parameter values to a Braket input mapping.
 
-            Returns:
-                A Braket-compatible mapping with string keys and real
-                floating-point values.
+        Args:
+            values: Numeric values keyed by MPQP strings or symbolic
+                expressions.
 
-            Raises:
-                TypeError: If a value is not real, since Braket circuit inputs
-                    cannot represent complex values.
-            """
-            converted: dict[str, float] = {}
-            for key, value in values.items():
-                if not isinstance(value, Real):
-                    raise TypeError(
-                        "Braket circuit parameters must be real numbers, "
-                        f"but parameter {key} has value {value}."
-                    )
-                converted[str(key)] = float(value)
-            return converted
+        Returns:
+            A Braket-compatible mapping with string keys and real
+            floating-point values.
 
-        # A translated measurement is immutable for the duration of this
-        # translation. Caching it here avoids repeating matrix-to-Pauli and
-        # provider conversions for every parameter set.
-        observable_cache: dict[
-            int, list[tuple[ExpectationMeasure, BraketObservable, int, int]]
+        Raises:
+            TypeError: If a value is not real, since Braket circuit inputs
+                cannot represent complex values.
+        """
+        from numbers import Real
+
+        converted: dict[str, float] = {}
+        for key, value in values.items():
+            if not isinstance(value, Real):
+                raise TypeError(
+                    "Braket circuit parameters must be real numbers, "
+                    f"but parameter {key} has value {value}."
+                )
+            converted[str(key)] = float(value)
+        return converted
+
+    def observable_translation_info(
+        measure: ExpectationMeasure,
+    ) -> tuple[list["BraketObservable"], list[int]]:
+        """Translate the observables of one expectation measurement.
+
+        Each returned item contains the original measurement, translated
+        Braket observable, executable span and observable index required
+        to reconstruct the MPQP result. All items from the same
+        :class:`ExpectationMeasure` are aggregated into one MPQP
+        :class:`Result`. A Braket ``Sum`` occupies several physical
+        executables but still produces one expectation value.
+
+        Args:
+            measure: Expectation measurement to translate.
+
+        Returns:
+            Ordered observable translation information suitable for a
+            Braket ``CircuitBinding``.
+
+        Warns:
+            UserWarning: If an observable matrix must first be converted
+                to a Pauli string.
+        """
+        from mpqp.core.languages import Language
+        from braket.circuits.observables import Sum
+
+        if any(observable.is_matrix_set for observable in measure.observables):
+            warn(
+                "To translate observables from CircuitBindings to braket we "
+                "need to translate the matrix to pauli string. This process "
+                "might impact performances on big matrices."
+            )
+        flatten_translation: list[Any] = []
+        lengths = []
+        for observable in measure.observables:
+            translated = observable.pauli_string.to_other_language(Language.BRAKET)
+            if isinstance(translated, Sum):
+                flatten_translation.extend(translated.summands)
+            else:
+                flatten_translation.append(translated)
+            lengths.append(len(observable.pauli_string.monomials))
+
+        translation_info = (flatten_translation, lengths)
+        return translation_info
+
+    def _cached_observable_translation_info(
+        measure: ExpectationMeasure,
+        cache: dict[int, tuple[list["BraketObservable"], list[int]]],
+    ) -> tuple[list["BraketObservable"], list[int]]:
+        """Translate one measurement at most once during a binding conversion."""
+        translation_info = cache.get(id(measure))
+        if translation_info is None:
+            translation_info = observable_translation_info(measure)
+            cache[id(measure)] = translation_info
+        return translation_info
+
+    def optimize_programset_executions(
+        ps: list[BraketBinding | BraketCircuit], contexts: list[ProgramSetContext]
+    ) -> list[BraketBinding | BraketCircuit]:
+        """Pack compatible executions and update their contexts in place.
+
+        Native observable rows share a provider binding only when they have
+        the same ordered measurements and parameter names. Repeated logical
+        executions retain separate provider results.
+        """
+        from collections.abc import Sequence
+
+        from braket.program_sets import CircuitBinding as BraketBinding
+        from braket.program_sets.parameter_sets import ParameterSets
+
+        from mpqp import BasisMeasure, ExpectationMeasure
+
+        programs: list[BraketBinding | BraketCircuit | None] = list(ps)
+        native_groups: dict[int, list[ProgramSetContext]] = {}
+        sample_groups: dict[
+            tuple[int, int, tuple[str, ...]], list[ProgramSetContext]
         ] = {}
 
-        def observable_translation_info(
-            measure: ExpectationMeasure,
-        ) -> list[tuple[ExpectationMeasure, BraketObservable, int, int]]:
-            """Translate the observables of one expectation measurement.
+        def parameter_names(context: ProgramSetContext) -> tuple[str, ...] | None:
+            if context.values is None:
+                return None
+            return tuple(sorted(str(key) for key in context.values))
 
-            Each returned item contains the original measurement, translated
-            Braket observable, executable span and observable index required
-            to reconstruct the MPQP result. All items from the same
-            :class:`ExpectationMeasure` are aggregated into one MPQP
-            :class:`Result`. A Braket ``Sum`` occupies several physical
-            executables but still produces one expectation value.
+        def provider_binding(context: ProgramSetContext) -> BraketBinding:
+            program = ps[context.result_index[0][0]]
+            assert isinstance(program, BraketBinding)
+            return program
 
-            Args:
-                measure: Expectation measurement to translate.
-
-            Returns:
-                Ordered observable translation information suitable for a
-                Braket ``CircuitBinding``. Repeated calls for the same
-                measurement instance reuse the cached translation.
-
-            Warns:
-                UserWarning: If an observable matrix must first be converted
-                    to a Pauli string.
-            """
-            cached = observable_cache.get(id(measure))
-            if cached is not None:
-                return cached
-            if any(observable.is_matrix_set() for observable in measure.observables):
-                warn(
-                    "To translate observables from CircuitBindings to braket we "
-                    "need to translate the matrix to pauli string. This process "
-                    "might impact performances on big matrices."
-                )
-            translation_info: list[
-                tuple[ExpectationMeasure, BraketObservable, int, int]
-            ] = []
-            for observable_index, observable in enumerate(measure.observables):
-                translated = observable.pauli_string.to_other_language(Language.BRAKET)
-                translation_info.append(
-                    (
-                        measure,
-                        translated,
-                        len(translated) if isinstance(translated, Sum) else 1,
-                        observable_index,
+        def pack_rows(rows: list[list[ProgramSetContext]]) -> None:
+            first = rows[0][0]
+            target_index = first.result_index[0][0]
+            first_binding = provider_binding(first)
+            observables: list[BraketObservable] | None = None
+            if isinstance(first.measurement, ExpectationMeasure):
+                observables = []
+                for context in rows[0]:
+                    translated = provider_binding(context).observables
+                    assert isinstance(translated, Sequence)
+                    observables.extend(translated)
+            width = sum(len(context.result_index) for context in rows[0])
+            input_sets: ParameterSets | None = None
+            for row_index, row in enumerate(rows):
+                row_inputs = provider_binding(row[0]).input_sets
+                if row_inputs is not None:
+                    input_sets = (
+                        row_inputs if input_sets is None else input_sets + row_inputs
                     )
+                offset = 0
+                for context in row:
+                    original_index = context.result_index[0][0]
+                    size = len(context.result_index)
+                    context.result_index[:] = [
+                        (target_index, row_index * width + offset + index)
+                        for index in range(size)
+                    ]
+                    offset += size
+                    if original_index != target_index:
+                        programs[original_index] = None
+            programs[target_index] = BraketBinding(
+                first_binding.circuit, input_sets, observables
+            )
+
+        for context in contexts:
+            if context.optimized:
+                continue
+            if isinstance(context.measurement, ExpectationMeasure):
+                native_groups.setdefault(id(context.circuit), []).append(context)
+            elif isinstance(context.measurement, BasisMeasure):
+                names = parameter_names(context)
+                if names is not None:
+                    sample_groups.setdefault(
+                        (id(context.circuit), id(context.measurement), names), []
+                    ).append(context)
+
+        for group in native_groups.values():
+            rows: dict[tuple[int, int], list[ProgramSetContext]] = {}
+            occurrences: dict[tuple[int, int], int] = {}
+            for context in group:
+                key = (id(context.values), id(context.measurement))
+                occurrence = occurrences.get(key, 0)
+                occurrences[key] = occurrence + 1
+                rows.setdefault((key[0], occurrence), []).append(context)
+
+            layouts: dict[
+                tuple[tuple[int, ...], tuple[str, ...] | None],
+                list[list[ProgramSetContext]],
+            ] = {}
+            for row in rows.values():
+                layout = (
+                    tuple(id(context.measurement) for context in row),
+                    parameter_names(row[0]),
                 )
-            observable_cache[id(measure)] = translation_info
-            return translation_info
-
-        # First and only pass over the MPQP executions. Observable executions
-        # share the bare circuit; sample executions also include the measurement
-        # in the provider-circuit identity.
-        circuit_groups: "OrderedDict[Any, Any]" = OrderedDict()
-        translated_circuits: dict[int, braket_Circuit] = {}
-
-        result_index = 0
-        for circuit, values, measure in (
-            binding.unroll() if resolved is None else resolved
-        ):
-            circuit_id = id(circuit)
-            translated_circuit = translated_circuits.get(circuit_id)
-            if translated_circuit is None:
-                circuit._validate_transpilation()  # pyright: ignore[reportPrivateUsage]
-                if device not in circuit.transpiled_circuit:
-                    translated_circuit = (
-                        circuit + QCircuit(binding.noises)
-                    ).to_other_device(device=device)
+                layouts.setdefault(layout, []).append(row)
+            for layout_rows in layouts.values():
+                if layout_rows[0][0].values is None:
+                    # No parameter axis exists to retain repeated bare rows.
+                    for row in layout_rows:
+                        pack_rows([row])
                 else:
-                    from mpqp.execution.providers.aws import (
-                        apply_noise_to_braket_circuit,
-                    )
+                    pack_rows(layout_rows)
 
-                    transpiled_circuit = circuit._transpilation_templates.get(  # pyright: ignore[reportPrivateUsage]
-                        device, circuit.transpiled_circuit[device]
-                    )
-                    if TYPE_CHECKING:
-                        assert isinstance(transpiled_circuit, braket_Circuit)
-                    translated_circuit = apply_noise_to_braket_circuit(
-                        transpiled_circuit,
-                        noises=binding.noises if binding.noises is not None else [],
-                        nb_qubits=circuit.nb_qubits,
-                    )
-                if TYPE_CHECKING:
-                    assert isinstance(translated_circuit, braket_Circuit)
-                translated_circuits[circuit_id] = translated_circuit
+        for group in sample_groups.values():
+            pack_rows([[context] for context in group])
 
-            measurement_id = id(measure) if isinstance(measure, BasisMeasure) else None
-            group_key: tuple[int, int | None] = (circuit_id, measurement_id)
-            group_data = circuit_groups.get(group_key)
-            if group_data is None:
-                provider_circuit = translated_circuit
-                if isinstance(measure, BasisMeasure):
-                    provider_circuit = provider_circuit + QCircuit(
-                        [measure], nb_qubits=circuit.nb_qubits
-                    ).to_other_language(Language.BRAKET)
-                group_data = (circuit, provider_circuit, OrderedDict())
-                circuit_groups[group_key] = group_data
-
-            parameters: "OrderedDict[Any, Any]" = group_data[
-                2
-            ]  # Parameter groups indexed by their values.
-            values_key = parameter_key(values)
-            parameter_data: (
-                tuple[
-                    BindingParameters | None,
-                    list[
-                        tuple[
-                            Measure | None,
-                            BraketObservable | None,
-                            int,
-                            int,
-                            int | None,
-                        ]
-                    ],
-                ]
-                | None
-            ) = parameters.get(values_key)
-            if parameter_data is None:
-                parameter_data = (values, [])
-                parameters[values_key] = parameter_data
-            translation_info: list[
-                tuple[
-                    Measure | None,
-                    BraketObservable | None,
-                    int,
-                    int,
-                    int | None,
-                ]
-            ] = parameter_data[
-                1
-            ]  # Observable translation information.
-            if isinstance(measure, ExpectationMeasure):
-                observable_info = observable_translation_info(measure)
-                translation_info.extend(
-                    (
-                        info[0],  # Original ExpectationMeasure.
-                        info[1],  # Translated Braket observable.
-                        info[2],  # Number of Braket executables.
-                        result_index,
-                        info[3],  # Observable index in the measurement.
-                    )
-                    for info in observable_info
-                )
-                result_index += 1
-            else:
-                translation_info.append((measure, None, 1, result_index, None))
-                result_index += 1
-
-        entries: list[braket_Circuit | BraketBinding] = []
-        # This list holds the necessary contexts to build the according jobs and Results afterwards.
-        # in order it has: the circuit, measure, parameters, number of single execution the job is needed if multiple monomials (ex: Obs(X-Z) = 2 because braket doesn't group here),
-        # result index and finally observable index if needed.
-        entry_contexts: list[
-            list[
-                tuple[
-                    QCircuit,
-                    Measure | None,
-                    BindingParameters | None,
-                    int,
-                    int,
-                    int | None,
-                ]
+        optimized_ps: list[BraketBinding | BraketCircuit] = []
+        optimized_indexes: dict[int, int] = {}
+        for index, program in enumerate(programs):
+            if program is not None:
+                optimized_indexes[index] = len(optimized_ps)
+                optimized_ps.append(program)
+        for context in contexts:
+            context.result_index[:] = [
+                (optimized_indexes[index], sub_index)
+                for index, sub_index in context.result_index
             ]
-        ] = []
+        return optimized_ps
 
-        for group_data in circuit_groups.values():
-            original_circuit: QCircuit = group_data[0]  # Original MPQP circuit.
-            provider_circuit: braket_Circuit = group_data[
-                1
-            ]  # Translated Braket circuit.
-            parameter_groups_by_values: "OrderedDict[Any, Any]" = group_data[
-                2
-            ]  # Parameter groups indexed by their values.
-            # Parameter rows can share a Braket CircuitBinding exactly when
-            # they have the same ordered observable axis. This is the common
-            # PRODUCT case; ZIP pairs naturally fall into distinct layouts.
-            layouts: "OrderedDict[Any, list[Any]]" = OrderedDict()
-            for parameter_group in parameter_groups_by_values.values():
-                parameter_values: BindingParameters | None = parameter_group[
-                    0
-                ]  # MPQP parameter mapping.
-                translation_info: list[
-                    tuple[
-                        Measure | None,
-                        BraketObservable | None,
-                        int,
-                        int,
-                        int | None,
-                    ]
-                ] = parameter_group[
-                    1
-                ]  # Observable translation information.
-                # Record the measurement, provider observable and executable
-                # span of every item to identify compatible Braket layouts.
-                layout_key: tuple[tuple[int, int, int], ...] = tuple(
-                    (
-                        id(info[0]),  # Original measurement identity.
-                        id(info[1]),  # Translated observable identity.
-                        info[2],  # Number of Braket executables.
-                    )
-                    for info in translation_info
+    def _cb_to_programset_pauli_grouping(
+        binding: CircuitBinding,
+        device: AWSDevice,
+        flatten: bool = True,
+        *,
+        resolved: list[BindingExecution] | None = None,
+    ) -> tuple[ProgramSet, list[ProgramSetContext]]:
+        """Translate an MPQP binding to Braket and group compatible Pauli terms.
+
+        Pauli grouping is applied independently to every
+        :class:`~mpqp.core.instruction.measurement.expectation_value.ExpectationMeasure`
+        whose ``optimize_measurement`` attribute is true and whose commutation
+        type is qubit-wise. Compatible terms share a basis-rotation circuit, so
+        one sampled execution supplies all their expectation values. Compatible
+        native-observable and sample parameter rows can share a Braket
+        ``CircuitBinding``.
+
+        Measurements with ``optimize_measurement=False`` retain Braket's native
+        observable translation. Grouping with full commutation is not yet supported
+        and raises an error, to avoid any unintended remote submissions.
+
+        Args:
+            binding: Binding containing circuits, parameter rows and measurements.
+            device: AWS device targeted by the translation.
+            flatten: Whether to leave provider entries unpacked. Defaults to
+                False, which combines compatible entries.
+
+        Returns:
+            A Braket program set and contexts in binding execution order. Each
+            context identifies its provider results; grouped contexts also
+            contain the eigenvalue diagonals used to recover expectations from
+            sampled probabilities.
+
+        Raises:
+            ValueError: If the binding requests zero shots or an execution has
+                no measurement.
+            TypeError: If a circuit parameter is not real.
+            NotImplementedError: If an expectation measurement requests Pauli
+                grouping with a commutation type other than qubit-wise.
+        """
+        from braket.program_sets import ProgramSet
+        from braket.program_sets import CircuitBinding as BraketBinding
+
+        from mpqp.tools.pauli_grouping import pauli_monomial_eigenvalues
+        from mpqp.core.instruction.measurement.pauli_string import CommutingTypes
+        from mpqp.tools.binding_utils import (
+            translate_binding_circuits,
+        )
+
+        executions = binding.unroll() if resolved is None else resolved
+        if binding.shots == 0:
+            raise ValueError("Braket ProgramSets are not available with zero shots.")
+
+        translated_circuits: dict[int, BraketCircuit] = translate_binding_circuits(
+            binding, device
+        )
+        eigenvalues_cache: dict[str, dict[str, npt.NDArray[np.int8]]] = {}
+        observable_cache: dict[int, tuple[list[BraketObservable], list[int]]] = {}
+        entries: list[Any] = []
+        entry_contexts: list[ProgramSetContext] = []
+        for circuit, values, measurement in executions:
+            if measurement is None:
+                raise ValueError(
+                    "Cannot have a STATEVECTOR job with braket's ProgramSets."
                 )
-                schema: tuple[str, ...] = tuple(
-                    sorted(str(key) for key in (parameter_values or {}))
-                )
-                layouts.setdefault((schema, layout_key), []).append(parameter_group)
+            provider_circuit = translated_circuits[id(circuit)]
+            braket_values = [_braket_values(values)] if values is not None else None
+            if isinstance(measurement, ExpectationMeasure):
+                if measurement.optimize_measurement:
+                    if measurement.commuting_type != CommutingTypes.QUBITWISE:
+                        raise NotImplementedError(
+                            "Braket Pauli grouping only supports CommutingTypes.QUBITWISE. Use "
+                            "commuting_type=CommutingTypes.QUBITWISE, or set optimize_measurement=False "
+                            "to measure each term natively."
+                        )
+                    grouping = measurement.get_pauli_grouping()
+                    all_eigenvalues = []
+                    result_index = []
+                    for group in grouping:
+                        eigenvalues = {}
+                        for monom in group:
+                            eigenvalue = eigenvalues_cache.get(str(monom))
+                            if eigenvalue is None:
+                                eigenvalue = {
+                                    monom.name: pauli_monomial_eigenvalues(monom)
+                                }
+                                eigenvalues_cache[str(monom)] = eigenvalue
+                            eigenvalues.update(eigenvalue)
+                        all_eigenvalues.append(eigenvalues)
 
-            for stored_parameter_groups in layouts.values():
-                # Restore the precise shape hidden by the intentionally loose
-                # layout container typing.
-                parameter_groups: list[
-                    tuple[
-                        BindingParameters | None,
-                        list[
-                            tuple[
-                                Measure | None,
-                                BraketObservable | None,
-                                int,
-                                int,
-                                int | None,
-                            ]
-                        ],
-                    ]
-                ] = stored_parameter_groups
-                translation_info: list[
-                    tuple[
-                        Measure | None,
-                        BraketObservable | None,
-                        int,
-                        int,
-                        int | None,
-                    ]
-                ] = parameter_groups[0][1]
-
-                # Braket accepts either a list of simple observables or one
-                # Sum. A list containing Sum objects is deliberately rejected
-                # by Braket, so each Sum forms its own entry.
-                partitions: list[list[int]] = []
-                simple_partition: list[int] = []
-                for info_index, info in enumerate(translation_info):
-                    if isinstance(info[1], Sum):  # Translated Braket observable.
-                        if simple_partition:
-                            partitions.append(simple_partition)
-                            simple_partition = []
-                        partitions.append([info_index])
-                    else:
-                        simple_partition.append(info_index)
-                if simple_partition or not partitions:
-                    partitions.append(simple_partition)
-
-                for partition in partitions:
-                    partition_has_observables = any(
-                        translation_info[info_index][1] is not None
-                        for info_index in partition
-                    )
-                    input_sets: list[dict[str, float]] = []
-                    for parameter_group in parameter_groups:
-                        parameter_values = parameter_group[0]  # MPQP parameter mapping.
-                        if parameter_values is not None:
-                            converted_values = braket_values(parameter_values)
-                            # Without an observable axis, each item in the
-                            # partition is a distinct execution. Keep repeated
-                            # parameter rows so Braket performs every run,
-                            # including byte-for-byte identical ones.
-                            repeat_count = (
-                                1 if partition_has_observables else len(partition)
-                            )
-                            input_sets.extend(
-                                converted_values.copy() for _ in range(repeat_count)
-                            )
-                    provider_observable_list: list[BraketObservable] = []
-                    for info_index in partition:
-                        provider_observable = translation_info[info_index][
-                            1
-                        ]  # Translated Braket observable.
-                        if provider_observable is not None:
-                            provider_observable_list.append(provider_observable)
-                    provider_observables: list[BraketObservable] | Sum | None = (
-                        provider_observable_list
-                    )
-                    if len(partition) == 1:
-                        single_provider_observable = translation_info[partition[0]][
-                            1
-                        ]  # Translated Braket observable.
-                        if isinstance(single_provider_observable, Sum):
-                            provider_observables = single_provider_observable
-                    if not provider_observable_list:
-                        provider_observables = None
-
-                    contexts: list[
-                        tuple[
-                            QCircuit,
-                            Measure | None,
-                            BindingParameters | None,
-                            int,
-                            int,
-                            int | None,
-                        ]
-                    ] = []
-                    for parameter_group in parameter_groups:
-                        parameter_values = parameter_group[0]  # MPQP parameter mapping.
-                        parameter_translation_info = parameter_group[
-                            1
-                        ]  # Observable translation information.
-                        for info_index in partition:
-                            info = parameter_translation_info[info_index]
-                            contexts.append(
-                                (
-                                    original_circuit,
-                                    info[0],  # Original measurement.
-                                    parameter_values,
-                                    info[2],  # Number of Braket executables.
-                                    info[3],  # MPQP result index.
-                                    info[4],  # Observable index in the measurement.
-                                )
-                            )
-
-                    if input_sets or provider_observables is not None:
-                        entries.append(
-                            BraketBinding(
-                                provider_circuit,
-                                input_sets=input_sets or None,
-                                observables=provider_observables,
+                        executable_circuit = (
+                            provider_circuit
+                            + _group_measurement_circuit(
+                                measurement, group, circuit.nb_qubits
                             )
                         )
-                        entry_contexts.append(contexts)
-                    else:
-                        # A bare circuit has no Braket binding axis on which to
-                        # encode multiplicity. Add it once per logical
-                        # occurrence instead of collapsing identical runs.
-                        for context in contexts:
-                            entries.append(provider_circuit)
-                            entry_contexts.append([context])
-
-        # Infer the argument list's element type from the SDK's signature.
-        return ProgramSet([*entries], binding.shots), entry_contexts
+                        result_index.append((len(entries), 0))
+                        entries.append(
+                            BraketBinding(executable_circuit, input_sets=braket_values)
+                            if braket_values
+                            else executable_circuit
+                        )
+                    entry_contexts.append(
+                        ProgramSetContext(
+                            circuit=circuit,
+                            measurement=measurement,
+                            values=values,
+                            result_index=result_index,
+                            optimized=True,
+                            eigenvalues=all_eigenvalues,
+                        )
+                    )
+                else:
+                    translation_info = _cached_observable_translation_info(
+                        measurement, observable_cache
+                    )
+                    braket_obs, executable_spans = translation_info
+                    result_index = [
+                        ((len(entries), i)) for i in range(sum(executable_spans))
+                    ]
+                    entries.append(
+                        BraketBinding(
+                            provider_circuit,
+                            input_sets=braket_values,
+                            observables=braket_obs,
+                        )
+                    )
+                    entry_contexts.append(
+                        ProgramSetContext(
+                            circuit=circuit,
+                            measurement=measurement,
+                            values=values,
+                            result_index=result_index,
+                            optimized=False,
+                            executable_spans=executable_spans,
+                        )
+                    )
+            else:
+                translation = mpqp_to_braket(
+                    QCircuit([measurement], nb_qubits=circuit.nb_qubits)
+                )
+                executable_circuit = provider_circuit.copy() + translation
+                if braket_values is not None:
+                    entries.append(BraketBinding(executable_circuit, braket_values))
+                else:
+                    entries.append(executable_circuit)
+                entry_contexts.append(
+                    ProgramSetContext(
+                        circuit, measurement, values, [(len(entries) - 1, 0)], False
+                    )
+                )
+        if flatten:
+            return ProgramSet(entries, binding.shots), entry_contexts
+        return (
+            ProgramSet(
+                [*optimize_programset_executions(entries, entry_contexts)],
+                binding.shots,
+            ),
+            entry_contexts,
+        )
 
     def circuitbinding_to_programset(
         binding: "CircuitBinding",
         device: "AWSDevice",
+        flatten: bool = False,
         *,
-        resolved: "list[BindingExecution] | None" = None,
-    ) -> "tuple[ProgramSet, list[Any]]":
+        resolved: list[BindingExecution] | None = None,
+    ) -> "tuple[ProgramSet, list[ProgramSetContext]]":
         """Convert an MPQP circuit binding to an AWS Braket ``ProgramSet``.
 
         Args:
             binding: Binding containing the circuits, values and measurements
                 to translate.
             device: AWS device targeted by the program set.
+            flatten: If True, no executions in the programSet are going to be grouped together. If False, executions with the same circuit are going to be grouped if able.
             resolved: Executions already resolved for this run. When omitted,
                 the binding is resolved during translation.
 
         Returns:
-            The translated program set together with ordered context tuples
+            The translated program set together with ordered contexts
             used by the AWS result adapter.
         """
-
-        # Will be used when pauli grouping is implemented
-        """
-
-        from mpqp.core.instruction import ExpectationMeasure
-        if binding.measurements:
-            if (
-                isinstance(binding.measurements[0], ExpectationMeasure)
-                and binding.measurements[0].optimize_measurement
-            ):
-                return _cb_to_programset_pauli_grouping(binding, device, True)"""
-        return _grouped_cb_to_programset(binding, device, resolved=resolved)
+        return _cb_to_programset_pauli_grouping(
+            binding, device, flatten, resolved=resolved
+        )

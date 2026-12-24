@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from copy import copy
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional, TypeVar, overload
+from typing import TYPE_CHECKING, NamedTuple, Optional, TypeVar, overload
 
 from mpqp.core._types import BindingParameters
 from mpqp.core.circuit import QCircuit
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
         IBMDevice,
         QUANTINUUMDevice,
     )
-
+    from mpqp.translation.braket import ProgramSetContext
 
 BindingExecution = tuple[QCircuit, Optional[BindingParameters], Optional[Measure]]
 """One logical execution: circuit, optional parameters and optional measurement."""
@@ -587,10 +587,53 @@ class CircuitBinding:
         """Return an unambiguous representation of the binding."""
         return f"CircuitBinding(circuits={repr(self.circuits)}, values={repr(self.value)}, measurements={repr(self.measurements)}, mode={repr(self.mode)}, noises={repr(self.noises)}, shots={repr(self.shots)})"
 
+    @property
+    def all_measurement_optimized(self) -> bool:
+        """Check whether all measurements in this observable binding enable
+        Pauli grouping.
+
+        Unmeasured nested bindings do not disable optimization supplied at
+        another level. ``True`` if this is a binding containing only observable
+        measurements and they all enable Pauli grouping, otherwise ``False``.
+
+        Example:
+            >>> inner = CircuitBinding(QCircuit(1))
+            >>> measure = ExpectationMeasure(Observable(pZ))
+            >>> CircuitBinding(inner, measurements=measure).all_measurement_optimized
+            True
+            >>> measure.optimize_measurement = False
+            >>> CircuitBinding(inner, measurements=measure).all_measurement_optimized
+            False
+            >>> CircuitBinding(QCircuit(1)).all_measurement_optimized
+            False
+
+        Note:
+            The cost grows with the number of circuits, nested bindings, and
+            measurements. Parameter rows do not affect this check.
+        """
+        from mpqp.core.instruction.measurement import ExpectationMeasure
+        from mpqp.execution.job import JobType
+
+        if self.job_type != JobType.OBSERVABLE:
+            return False
+
+        def all_measurements_optimized(binding: CircuitBinding) -> bool:
+            return all(
+                isinstance(measurement, ExpectationMeasure)
+                and measurement.optimize_measurement
+                for measurement in binding.measurements or ()
+            ) and all(
+                all_measurements_optimized(circuit)
+                for circuit in binding.circuits
+                if isinstance(circuit, CircuitBinding)
+            )
+
+        return all_measurements_optimized(self)
+
     @overload
     def to_other_device(
         self, device: AWSDevice, backend_sim: Optional[AerSimulator] = None
-    ) -> tuple[ProgramSet, list[Any]]: ...
+    ) -> tuple[ProgramSet, list[ProgramSetContext]]: ...
     @overload
     def to_other_device(
         self, device: IBMDevice, backend_sim: Optional[AerSimulator] = None
@@ -604,14 +647,14 @@ class CircuitBinding:
         self, device: AvailableDevice, backend_sim: Optional[AerSimulator] = None
     ) -> (
         list[tuple[EstimatorPubLike, list[ExecutionContext]]]
-        | tuple[ProgramSet, list[Any]]
+        | tuple[ProgramSet, list[ProgramSetContext]]
         | list[TranslatedBindingExecutionGroup]
     ): ...
     def to_other_device(
         self, device: AvailableDevice, backend_sim: Optional[AerSimulator] = None
     ) -> (
         list[tuple[EstimatorPubLike, list[ExecutionContext]]]
-        | tuple[ProgramSet, list[Any]]
+        | tuple[ProgramSet, list[ProgramSetContext]]
         | list[TranslatedBindingExecutionGroup]
     ):
         """Translate a binding for the selected provider.
@@ -634,6 +677,11 @@ class CircuitBinding:
             NotImplementedError: If the device provider is unsupported.
 
         Note:
+            For AWS, Pauli grouping optimizes qubit-wise commuting measurements.
+            Grouping with full commutation is not supported and raises a
+            ``NotImplementedError``; set ``optimize_measurement=False`` to
+            measure each term natively instead.
+
             For IBM, PRODUCT/ZIP combinations are resolved before executions
             are grouped by circuit. PUB fields are circuit, observables and
             parameter values; absent trailing fields are omitted.

@@ -234,10 +234,12 @@ class Observable:
         self._translation_revision += 1
         self._key_source = "_diag_elements"
 
+    @property
     def is_matrix_set(self):
         """Returns if the matrix is already set in the observable."""
         return self._matrix is not None
 
+    @property
     def is_pauli_set(self):
         """Returns if the pauli string is already set in the observable."""
         return self._pauli_string is not None
@@ -433,7 +435,7 @@ class Observable:
                 if other.is_diagonal:
                     return matrix_eq(self.diagonal_elements, other.diagonal_elements)
                 return False
-            elif self._matrix is not None:
+            elif self.is_matrix_set:
                 return matrix_eq(self.matrix, other.matrix)
             else:
                 return self.pauli_string == other.pauli_string
@@ -495,8 +497,8 @@ class ExpectationMeasure(Measure):
         commuting_type: CommutingTypes = CommutingTypes.QUBITWISE,
         grouping_method: GroupingMethods = GroupingMethods.QISKIT_COLORING_GREEDY,
         label: Optional[str] = None,
-        optimize_measurement: Optional[bool] = True,
-        optim_diagonal: Optional[bool] = False,
+        optimize_measurement: bool = True,
+        optim_diagonal: bool = False,
     ):
         super().__init__(targets, shots, label)
         self._observables: list[Observable] = []
@@ -517,7 +519,7 @@ class ExpectationMeasure(Measure):
         """Observable revisions used to compute ``current_grouping``."""
         self.translated_pre_measures: dict[
             AvailableDevice,
-            tuple[list[dict[str, npt.NDArray[np.float64]]], list[braket_Circuit]],
+            tuple[list[dict[str, npt.NDArray[np.int8]]], list[braket_Circuit]],
         ] = {}
         """Prepared measurement rotations and eigenvalues per device."""
         self._translated_pre_measure_keys: dict[
@@ -654,6 +656,29 @@ class ExpectationMeasure(Measure):
     @property
     def pre_measure(self) -> list[Gate]:
         return self._pre_measure
+
+    def get_all_monomials(self) -> list[PauliStringMonomial]:
+        """Returns a list of all unique PauliStringMonomials present in the
+        observables of the measure. Monomials are identified by their Pauli
+        string only: a Pauli string appearing with different coefficients is
+        returned once, with the first coefficient encountered.
+
+        Returns:
+            A list regrouping all the PauliStringMonomials across all Observables of this ExpectationMeasure.
+        """
+        if any(not obs.is_pauli_set for obs in self.observables):
+            from warnings import warn
+
+            warn(
+                "An Observable has not been defined using a PauliString, therefore"
+                " the hermitian matrix or diagonal coefficients will require translation "
+                "which can affect performance."
+            )
+        unique: dict[str, PauliStringMonomial] = {}
+        for obs in self.observables:
+            for monom in obs.pauli_string.monomials:
+                unique.setdefault(monom.name, monom)
+        return list(unique.values())
 
     def get_pauli_grouping(self) -> list[list[PauliStringMonomial]]:
         """Return the grouped monomials of the Pauli string of the observable.
