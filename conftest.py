@@ -1,8 +1,8 @@
-from collections.abc import Iterator
+import os
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 import pytest
 from numpy.random import randint
@@ -10,6 +10,18 @@ from numpy.random import randint
 from tests._aer_seed import AerSeedPlugin, configure_aer_seed
 from tests._mpqp_files import isolated_mpqp_files
 from tests._numpy_seed import rng_with_fallback
+
+if "CODEX_SESSION_ID" in os.environ:
+    _CODEX_TEST_CACHE = Path(__file__).resolve().parent / "build" / "codex-cache"
+    _CODEX_NUMBA_CACHE = _CODEX_TEST_CACHE / "numba"
+    _CODEX_NUMBA_CACHE.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(_CODEX_NUMBA_CACHE))
+    try:
+        from numba import config as _numba_config
+    except ModuleNotFoundError:
+        pass
+    else:
+        setattr(_numba_config, "CACHE_DIR", str(_CODEX_NUMBA_CACHE))
 
 
 def pytest_addoption(parser: pytest.Parser):
