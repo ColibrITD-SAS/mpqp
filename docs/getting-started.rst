@@ -314,13 +314,14 @@ available in the `QNexus projects API reference
 <https://docs.quantinuum.com/nexus/nexus_api/projects.html>`_.
 
 MPQP provides local TKET simulators that do not require Nexus authentication.
-The Nexus connection is required for the remote Nexus-hosted Aer and Qulacs
-simulators, the noiseless H-Series ``QUANTINUUMDevice.H1_1LE`` and
-``QUANTINUUMDevice.H2_1LE`` simulators, and the noisy H-Series
-``QUANTINUUMDevice.H1_EMULATOR`` and ``QUANTINUUMDevice.H2_EMULATOR``
-emulators. The noisy H2 emulators ``QUANTINUUMDevice.H2_1E`` and
+All remote Quantinuum backends require a Nexus connection.
+
+The device-specific H2 emulators ``QUANTINUUMDevice.H2_1E`` and
 ``QUANTINUUMDevice.H2_2E`` support sampling and shot-based observables.
-Jobs on these two emulators consume Hardware Quantum Credits (HQCs).
+Each emulator uses a built-in noise model to simulate errors on its
+corresponding System Model H2 device. MPQP rejects custom noise models in
+Nexus submissions. Jobs on these two emulators consume Hardware Quantum
+Credits (HQCs).
 
 Depending on the selected backend, MPQP supports sample, state-vector, and
 observable jobs. Observable evaluation can be exact or shot-based. The
