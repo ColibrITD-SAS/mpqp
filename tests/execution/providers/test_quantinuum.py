@@ -449,7 +449,40 @@ def test_nexus_rejects_noisy_bindings_before_preparation(device: QUANTINUUMDevic
     send.assert_not_called()
 
 
-def test_nexus_parameterized_binding_compiles_once_and_binds_each_execution():
+@pytest.mark.parametrize("device", [QUANTINUUMDevice.H2_1E, QUANTINUUMDevice.H2_2E])
+def test_nexus_rejects_custom_noise_before_upload(device: QUANTINUUMDevice):
+    circuit = QCircuit([H(0), Depolarizing(0.3), BasisMeasure(shots=10)])
+
+    with (
+        patch(
+            "mpqp.execution.connection.quantinuum_connection._activate_quantinuum_project"
+        ) as activate_project,
+        patch(
+            "qnexus.circuits.upload", side_effect=AssertionError("Unexpected upload")
+        ) as upload,
+        pytest.raises(
+            DeviceJobIncompatibleError, match="does not support custom noise models"
+        ),
+    ):
+        submit(circuit, device)
+
+    activate_project.assert_not_called()
+    upload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("device", "device_name"),
+    [
+        (QUANTINUUMDevice.NEXUS_AER_SIMULATOR, None),
+        (QUANTINUUMDevice.H2_1E, "H2-1E"),
+        (QUANTINUUMDevice.H2_2E, "H2-2E"),
+    ],
+)
+def test_nexus_parameterized_binding_compiles_once_and_binds_each_execution(
+    device: QUANTINUUMDevice, device_name: str | None
+):
+    import qnexus as qnx
+
     from mpqp.translation.tket import mpqp_to_tket
 
     theta = Symbol("theta")
@@ -471,10 +504,8 @@ def test_nexus_parameterized_binding_compiles_once_and_binds_each_execution():
     execute_job_ref = SimpleNamespace(id="nexus-binding-id")
 
     with (
-        patch.object(
-            quantinuum_provider,
-            "get_quantinuum_config",
-            return_value=MagicMock(),
+        patch(
+            "mpqp.execution.connection.quantinuum_connection._activate_quantinuum_project",
         ),
         patch(
             "qnexus.circuits.upload",
@@ -490,12 +521,22 @@ def test_nexus_parameterized_binding_compiles_once_and_binds_each_execution():
     ):
         job_id, job = submit(
             binding,
-            QUANTINUUMDevice.NEXUS_AER_SIMULATOR,
+            device,
         )
+
+    config = execute_job.call_args.kwargs["backend_config"]
+    if device_name is None:
+        assert isinstance(config, qnx.AerConfig)
+    else:
+        assert isinstance(config, qnx.QuantinuumConfig)
+        assert config.device_name == device_name
+        assert config.noisy_simulation is True
 
     assert job_id == "nexus-binding-id"
     assert job.id == job_id
     assert upload.call_count == 3
+    compile_job.assert_called_once()
+    assert compile_job.call_args.kwargs["backend_config"] == config
     assert compile_job.call_args.kwargs["programs"] == [symbolic_ref]
     assert compiled_circuit_ref.download_circuit.call_count == 1
     uploaded_circuits = [call.kwargs["circuit"] for call in upload.call_args_list]
@@ -712,6 +753,7 @@ def test_nexus_binding_with_different_circuit_sizes():
 
 
 def test_nexus_observable_binding_maps_group_results():
+    device = QUANTINUUMDevice.H2_1E
     theta = Symbol("theta")
     binding = CircuitBinding(
         QCircuit([Ry(theta, 0)]),
@@ -780,7 +822,7 @@ def test_nexus_observable_binding_maps_group_results():
         ),
         pytest.warns(UserWarning, match="one sample circuit per Pauli group"),
     ):
-        batch = run(binding, QUANTINUUMDevice.NEXUS_AER_SIMULATOR)
+        batch = run(binding, device)
 
     assert submit_batch.call_count == 1
     _, submitted_circuits, submitted_shot_counts = submit_batch.call_args.args
