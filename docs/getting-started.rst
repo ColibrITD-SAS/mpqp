@@ -4,7 +4,7 @@ Getting started
 Installation
 ------------
 
-.. TODO: grab the compatibility matrix from MyQLM and relax our requirements 
+.. TODO: grab the compatibility matrix from MyQLM and relax our requirements
 .. when possible, test on many different configurations (tox or other ?)
 
 MPQP supports Python 3.11 through 3.13 on Windows, Linux, and macOS. Additional
@@ -27,7 +27,7 @@ run instead:
     To keep the installation lightweight and avoid installing unnecessary
     dependencies, each provider is distributed as a **separate pip extra**.
     By default, only the core functionalities of ``mpqp`` and qiskit local
-    simulation are installed, which means that you can create and manipulate circuits, 
+    simulation are installed, which means that you can create and manipulate circuits,
     but you won't be able to run them on any backend but IBM's qiskit aer backends.
 
 Add more providers
@@ -63,7 +63,7 @@ Add more providers
 - **Cirq**:
 
     .. code-block:: console
-        
+
         $ pip install mpqp[cirq]
 
 .. literalinclude:: requirements_providers/cirq.txt
@@ -113,10 +113,10 @@ You can also combine extras, for example, to install both Qiskit and Braket supp
     for troubleshooting and any additional requirements for your environment.
 
 .. warning::
-    The migration from ``qiskit`` version ``0.x`` to ``1.x`` caused a few issues. 
-    In case you had a ``qiskit 0.x`` environment, you might encounter an error 
-    such as 
-    
+    The migration from ``qiskit`` version ``0.x`` to ``1.x`` caused a few issues.
+    In case you had a ``qiskit 0.x`` environment, you might encounter an error
+    such as
+
     .. code-block:: bash
 
         ImportError: Qiskit is installed in an invalid environment that has both Qiskit >=1.0 and an earlier version...
@@ -135,8 +135,8 @@ Your first circuit
 ------------------
 
 A circuit is created by providing :class:`~mpqp.core.circuit.QCircuit`
-with a list of :class:`~mpqp.core.instruction.instruction.Instruction` 
-(gates and measurements). To run a circuit, you can then use the 
+with a list of :class:`~mpqp.core.instruction.instruction.Instruction`
+(gates and measurements). To run a circuit, you can then use the
 :func:`~mpqp.execution.runner.run` function.
 
 .. code-block:: python
@@ -175,7 +175,7 @@ To run the script, simply run the following command in your terminal:
 
     $ setup_connections
 
-Each of these providers has their own set of data needed to set up the connection, 
+Each of these providers has their own set of data needed to set up the connection,
 detailed up in subsections below.
 
 To see which devices are available, checkout the :ref:`Devices` section.
@@ -318,7 +318,9 @@ The Nexus connection is required for the remote Nexus-hosted Aer and Qulacs
 simulators, the noiseless H-Series ``QUANTINUUMDevice.H1_1LE`` and
 ``QUANTINUUMDevice.H2_1LE`` simulators, and the noisy H-Series
 ``QUANTINUUMDevice.H1_EMULATOR`` and ``QUANTINUUMDevice.H2_EMULATOR``
-emulators.
+emulators. The noisy H2 emulators ``QUANTINUUMDevice.H2_1E`` and
+``QUANTINUUMDevice.H2_2E`` support sampling and shot-based observables.
+Jobs on these two emulators consume Hardware Quantum Credits (HQCs).
 
 Depending on the selected backend, MPQP supports sample, state-vector, and
 observable jobs. Observable evaluation can be exact or shot-based. The
@@ -337,7 +339,6 @@ Aer simulator:
     circuit = QCircuit([H(0), BasisMeasure(shots=100)])
     result = run(circuit, QUANTINUUMDevice.NEXUS_AER_SIMULATOR)
     print(result)
-
 
 Microsoft Azure
 ^^^^^^^^^^^^^^^
@@ -378,7 +379,7 @@ IonQ (Cirq)
 ^^^^^^^^^^^
 
 For this provider, you need to have an IonQ account and create an
-  ``API token``. You can obtain it from the IonQ Console under 
+  ``API token``. You can obtain it from the IonQ Console under
   `IonQ setting keys <https://cloud.ionq.com/settings/keys>`_.
 
 
@@ -387,7 +388,7 @@ Execute examples
 ----------------
 
 A few examples are provided in the ``examples`` folder of the repo. To try them
-out, you can either download them individually from `our GitHub repository 
+out, you can either download them individually from `our GitHub repository
 <https://github.com/ColibrITD-SAS/mpqp>`_ or clone the repository and
 execute them as follows:
 

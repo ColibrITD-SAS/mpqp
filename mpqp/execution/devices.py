@@ -686,6 +686,8 @@ class QUANTINUUMDevice(AvailableDevice):
     H2_1LE = "H2-1LE"
     H1_EMULATOR = "H1-Emulator"
     H2_EMULATOR = "H2-Emulator"
+    H2_1E = "H2-1E"
+    H2_2E = "H2-2E"
 
     def is_remote(self) -> bool:
         return self not in {
@@ -704,6 +706,8 @@ class QUANTINUUMDevice(AvailableDevice):
         return self in {
             QUANTINUUMDevice.H1_EMULATOR,
             QUANTINUUMDevice.H2_EMULATOR,
+            QUANTINUUMDevice.H2_1E,
+            QUANTINUUMDevice.H2_2E,
         }
 
     def supports_samples(self) -> bool:
