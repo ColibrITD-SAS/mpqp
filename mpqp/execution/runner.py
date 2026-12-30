@@ -997,7 +997,7 @@ def submit(
     For Quantinuum CircuitBinding and observable submissions, retrieve the
     result with the returned MPQP job: ``get_remote_result(job)``. The job ID
     alone does not contain enough information for MPQP to rebuild these results.
-    Quantinuum circuit-binding submissions reject caller-supplied noise models.
+    Quantinuum Nexus submissions reject caller-supplied noise models.
 
     If the circuit contains symbolic variables (see section :ref:`VQA` for more
     information), the ``values`` parameter is used perform the necessary
@@ -1020,6 +1020,8 @@ def submit(
 
     Raises:
         ValueError: If BATCH is requested. Use :func:`run` for batch execution.
+        DeviceJobIncompatibleError: If a Quantinuum Nexus submission includes
+            a custom noise model.
 
     Example:
         >>> circuit = QCircuit([H(0), CNOT(0,1), BasisMeasure([0,1], shots=10)])

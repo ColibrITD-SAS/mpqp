@@ -979,9 +979,18 @@ def submit_job_nexus(
 
     Returns:
         The Nexus execution job ID and its reference.
+
+    Raises:
+        DeviceJobIncompatibleError: If the job is incompatible with Nexus or
+            includes a custom noise model.
     """
     if isinstance(job.circuit, CircuitBinding):
         return submit_nexus_circuit_binding(job, provider_params)
+
+    if job.circuit.is_noisy:
+        raise DeviceJobIncompatibleError(
+            "Quantinuum Nexus submission does not support custom noise models."
+        )
 
     check_job_compatibility(job)
 
