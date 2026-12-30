@@ -402,10 +402,10 @@ class Depolarizing(DimensionalNoiseModel):
 
     def to_kraus_operators(self) -> list[npt.NDArray[np.complex128]]:
         return [
-            np.sqrt(1 - 3 * self.prob / 4) * pI.matrix,
-            np.sqrt(self.prob / 4) * pX.matrix,
-            np.sqrt(self.prob / 4) * pY.matrix,
-            np.sqrt(self.prob / 4) * pZ.matrix,
+            np.sqrt(1 - self.prob) * pI.matrix,
+            np.sqrt(self.prob / 3) * pX.matrix,
+            np.sqrt(self.prob / 3) * pY.matrix,
+            np.sqrt(self.prob / 3) * pZ.matrix,
         ]
 
     def __repr__(self):
@@ -427,10 +427,10 @@ class Depolarizing(DimensionalNoiseModel):
             Depolarizing('probability': 0.3, 'qubit_count': 1)
 
             >>> Depolarizing(0.3, [0,1], dimension=1).to_other_language(Language.QISKIT).to_quantumchannel() # doctest: +QISKIT
-            SuperOp([[0.85+0.j, 0.  +0.j, 0.  +0.j, 0.15+0.j],
-                     [0.  +0.j, 0.7 +0.j, 0.  +0.j, 0.  +0.j],
-                     [0.  +0.j, 0.  +0.j, 0.7 +0.j, 0.  +0.j],
-                     [0.15+0.j, 0.  +0.j, 0.  +0.j, 0.85+0.j]],
+            SuperOp([[0.8+0.j, 0. +0.j, 0. +0.j, 0.2+0.j],
+                     [0. +0.j, 0.6+0.j, 0. +0.j, 0. +0.j],
+                     [0. +0.j, 0. +0.j, 0.6+0.j, 0. +0.j],
+                     [0.2+0.j, 0. +0.j, 0. +0.j, 0.8+0.j]],
                     input_dims=(2,), output_dims=(2,))
 
             >>> print(Depolarizing(0.3, [0,1], dimension=1).to_other_language(Language.MY_QLM))  # doctest: +NORMALIZE_WHITESPACE +MYQLM
@@ -463,9 +463,15 @@ class Depolarizing(DimensionalNoiseModel):
                 return BraketDepolarizing(probability=self.prob)
 
         elif language == Language.QISKIT:
-            from qiskit_aer.noise.errors.standard_errors import depolarizing_error
+            from qiskit_aer.noise.errors.standard_errors import pauli_error
 
-            return depolarizing_error(self.prob, self.dimension)
+            # ``depolarizing_error`` of Qiskit takes the probability of replacing the
+            # state by the maximally mixed one, which is not our ``prob``.
+            identity, *errors = map("".join, product("IXYZ", repeat=self.dimension))
+            return pauli_error(
+                [(identity, 1 - self.prob)]
+                + [(error, self.prob / len(errors)) for error in errors]
+            )
 
         elif language == Language.MY_QLM:
             if self.dimension > 2:
