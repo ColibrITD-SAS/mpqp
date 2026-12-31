@@ -1171,7 +1171,9 @@ def _run_noisy_aer_binding(
         else:
             if seed_simulator is not None:
                 assert backend is not None
-                backend.set_options(seed_simulator=(seed_simulator + len(ordered)) % 2**32)
+                backend.set_options(
+                    seed_simulator=(seed_simulator + len(ordered)) % 2**32
+                )
             results = _run_aer_binding(job, binding, backend, executions, translated)
         assert isinstance(results, BatchResult)
         ordered.update(zip(group.indices, results))
@@ -1208,7 +1210,9 @@ def run_aer(job: Job, seed_simulator: int | None = None) -> Result | BatchResult
         binding = job.circuit
         resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
         if isinstance(job.device, IBMDevice) and binding.is_noisy:
-            return _run_noisy_aer_binding(job, binding, job.device, resolved, seed_simulator)
+            return _run_noisy_aer_binding(
+                job, binding, job.device, resolved, seed_simulator
+            )
 
         if isinstance(job.device, StaticIBMSimulatedDevice):
             if binding.is_noisy:
