@@ -1033,10 +1033,14 @@ def _run_prepared_statevectors(
         plan = cache.get(owner)
     except TypeError:
         return None
-    if plan is None or len(plan.sources) != len(sources) or any(
-        a is not b for a, b in zip(plan.sources, sources)
+    if (
+        plan is None
+        or len(plan.sources) != len(sources)
+        or any(a is not b for a, b in zip(plan.sources, sources))
     ):
-        circuits, noise = backend._compile(templates, shots=0)  # pyright: ignore[reportPrivateUsage]
+        circuits, noise = backend._compile(
+            templates, shots=0
+        )  # pyright: ignore[reportPrivateUsage]
         if noise is not None:
             return None
         if backend._target is None:  # pyright: ignore[reportPrivateUsage]
@@ -1052,7 +1056,10 @@ def _run_prepared_statevectors(
         plan.circuits, binds, plan.indices
     )
     config = generate_aer_config(
-        plan.circuits, backend.options, shots=0, parameterizations=parameters  # pyright: ignore[reportArgumentType]
+        plan.circuits,
+        backend.options,
+        shots=0,
+        parameterizations=parameters,  # pyright: ignore[reportArgumentType]
     )
     output = backend._execute_circuits(  # pyright: ignore[reportPrivateUsage]
         plan.native, None, config
@@ -1439,7 +1446,9 @@ def _submit_remote_ibm(
     check_job_compatibility(job)
     runtime_target = session if session is not None else backend
     if qiskit_params is not None:
-        job._ibm_instance = qiskit_params.instance  # pyright: ignore[reportPrivateUsage]
+        job._ibm_instance = (
+            qiskit_params.instance
+        )  # pyright: ignore[reportPrivateUsage]
     runtime_options = qiskit_params.get_options() if qiskit_params is not None else {}
 
     if TYPE_CHECKING:
@@ -1453,7 +1462,9 @@ def _submit_remote_ibm(
             sampler = Runtime_Sampler(mode=runtime_target, options=runtime_options)
             ibm_job = sampler.run(binding.pubs, shots=binding.shots)
             return (
-                job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
+                job._accept_remote_id(
+                    ibm_job.job_id()
+                ),  # pyright: ignore[reportPrivateUsage]
                 ibm_job,
             )
         estimator = Runtime_Estimator(mode=runtime_target, options=runtime_options)
@@ -1466,7 +1477,9 @@ def _submit_remote_ibm(
         setattr(estimator.options, "default_shots", binding.shots)
         ibm_job = estimator.run(binding.pubs)
         return (
-            job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
+            job._accept_remote_id(
+                ibm_job.job_id()
+            ),  # pyright: ignore[reportPrivateUsage]
             ibm_job,
         )
 

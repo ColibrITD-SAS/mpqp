@@ -524,7 +524,9 @@ class VQAModule:
         defer_circuit_copy: bool = False,
     ) -> tuple[tuple[Result, ...], ...]:
         local_aer = circuit_limit is not None and isinstance(self.backend, IBMDevice)
-        bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit, local_aer)
+        bindings = self._batch_bindings(
+            parameter_vectors, shots, circuit_limit, local_aer
+        )
         width = len(self._prepared)
         size = len(parameter_vectors)
         isolate_results = size * width > 1
@@ -719,8 +721,10 @@ class VQAModule:
                     circuit = prepared.circuit
                     if reuse:
                         if id(circuit) not in shared:
-                            shared[id(circuit)] = circuit._clone_without(  # pyright: ignore[reportPrivateUsage]
-                                deep_copy=False
+                            shared[id(circuit)] = (
+                                circuit._clone_without(  # pyright: ignore[reportPrivateUsage]
+                                    deep_copy=False
+                                )
                             )
                         circuit = shared[id(circuit)]
                     else:
@@ -740,7 +744,9 @@ class VQAModule:
                     else CircuitBinding(sweeps, mode=BindingMode.ZIP, noises=noises)
                 )
                 if reuse:
-                    binding._template_owner = self  # pyright: ignore[reportPrivateUsage]
+                    binding._template_owner = (
+                        self  # pyright: ignore[reportPrivateUsage]
+                    )
                 yield subset, binding
 
     def cost(
