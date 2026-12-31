@@ -201,6 +201,8 @@ class CircuitBinding:
         :meth:`unroll` order, independently of provider execution grouping.
     """
 
+    _template_owner: object | None = None
+
     def __init__(
         self,
         circuits: OneOrMany[QCircuit | CircuitBinding],

@@ -523,7 +523,8 @@ class VQAModule:
         on_submission: Optional[_SubmissionCallback] = None,
         defer_circuit_copy: bool = False,
     ) -> tuple[tuple[Result, ...], ...]:
-        bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit)
+        local_aer = circuit_limit is not None and isinstance(self.backend, IBMDevice)
+        bindings = self._batch_bindings(parameter_vectors, shots, circuit_limit, local_aer)
         width = len(self._prepared)
         size = len(parameter_vectors)
         isolate_results = size * width > 1
@@ -533,9 +534,10 @@ class VQAModule:
             if len(batch) != len(positions):
                 raise RuntimeError("Provider returned an unexpected result count.")
             for (point_index, circuit_index), result in zip(positions, batch):
-                if isolate_results:
+                lazy = local_aer and result.job.job_type == JobType.STATE_VECTOR
+                if isolate_results or lazy:
                     result._isolate_binding_context(  # pyright: ignore[reportPrivateUsage]
-                        defer_circuit_copy
+                        defer_circuit_copy or lazy
                     )
                 ordered[point_index * width + circuit_index] = result
 
@@ -656,6 +658,7 @@ class VQAModule:
         parameter_vectors: Sequence[npt.NDArray[np.float64]],
         shots: Optional[int],
         circuit_limit: Optional[int],
+        local_aer: bool,
     ) -> Iterator[tuple[list[int], CircuitBinding]]:
         """Prepare ZIP bindings with compatible jobs, shots and noise models."""
         names = tuple(map(str, self.variables))
@@ -687,10 +690,12 @@ class VQAModule:
                 circuit_index
             )
 
-        for (_, effective_shots, _), group in grouped.items():
+        for (job_type, effective_shots, noisy), group in grouped.items():
+            reuse = local_aer and job_type == JobType.STATE_VECTOR and noisy is None
             indices = iter(group)
             while subset := list(islice(indices, circuit_limit)):
                 memo: dict[int, Any] = {}
+                shared: dict[int, QCircuit] = {}
                 sweeps: list[CircuitBinding] = []
                 noises = deepcopy(self._prepared[subset[0]].noises)
                 for circuit_index in subset:
@@ -707,9 +712,18 @@ class VQAModule:
                         for name, value in prepared.base_values.items()
                         if name not in optimized_names
                     }
+                    circuit = prepared.circuit
+                    if reuse:
+                        if id(circuit) not in shared:
+                            shared[id(circuit)] = circuit._clone_without(  # pyright: ignore[reportPrivateUsage]
+                                deep_copy=False
+                            )
+                        circuit = shared[id(circuit)]
+                    else:
+                        circuit = deepcopy(circuit, memo)
                     sweeps.append(
                         CircuitBinding(
-                            deepcopy(prepared.circuit, memo),
+                            circuit,
                             values=[fixed_values | point for point in values],
                             measurements=measurement,
                             mode=BindingMode.ZIP,
@@ -721,6 +735,8 @@ class VQAModule:
                     if len(sweeps) == 1
                     else CircuitBinding(sweeps, mode=BindingMode.ZIP, noises=noises)
                 )
+                if reuse:
+                    binding._template_owner = self  # pyright: ignore[reportPrivateUsage]
                 yield subset, binding
 
     def cost(

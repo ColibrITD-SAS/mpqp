@@ -1065,6 +1065,69 @@ def test_cmaes_uses_vectorized_cost_for_every_generation(by_block: bool) -> None
     assert solution.loss == pytest.approx(np.cos(solution.angles[theta]))
 
 
+@pytest.mark.parametrize("width", [1, 2])
+def test_exact_evaluation_detaches_circuits_only_on_access(
+    monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    source = QCircuit([Ry(theta, 0)], nb_qubits=2)
+    vqa = VQAModule([source] * width, DEVICE)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            QCircuit, "__deepcopy__", Mock(side_effect=AssertionError), raising=False
+        )
+        results = vqa.evaluate([np.pi])
+    assert len(results) == width
+    for result in results:
+        np.testing.assert_allclose(result.probabilities, [0, 0, 1, 0], atol=1e-12)
+    job = results[0].job.circuit
+    recorded = results[0].input_circuit
+    assert isinstance(job, QCircuit) and recorded is not None
+    job.instructions[0].targets[0] = 1
+    assert recorded.instructions[0].targets == [0]
+    recorded.instructions[0].targets[0] = 1
+    for result in (*results[1:], *vqa.evaluate([np.pi])):
+        assert result.input_circuit is not None
+        assert isinstance(result.job.circuit, QCircuit)
+        assert result.input_circuit.instructions[0].targets == [0]
+        assert result.job.circuit.instructions[0].targets == [0]
+
+
+def test_exact_aer_rebinds_prepared_circuits(monkeypatch: pytest.MonkeyPatch) -> None:
+    import qiskit_aer
+    from qiskit_aer.backends import aer_compiler
+
+    vqa = VQAModule([QCircuit([Ry(theta, 0)]), QCircuit([Ry(2 * theta, 0)])], DEVICE)
+    assemble = Mock(wraps=aer_compiler.assemble_circuits)
+    monkeypatch.setattr(aer_compiler, "assemble_circuits", assemble)
+
+    def check(points: list[float]) -> None:
+        rows = vqa.evaluate_batch([[point] for point in points])
+        assert len(rows) == len(points)
+        for point, row in zip(points, rows):
+            assert len(row) == 2
+            for factor, result in enumerate(row, start=1):
+                angle = factor * point / 2
+                np.testing.assert_allclose(
+                    result.amplitudes, [np.cos(angle), np.sin(angle)], atol=1e-12
+                )
+
+    check([0.3])
+    check([0.8, -0.5, 1.1])
+    check([0.2])
+    if qiskit_aer.__version__ == "0.17.2":
+        assert assemble.call_count == 1
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(check, [-0.1, 0.6]).result()
+        assert assemble.call_count == 2
+    monkeypatch.setattr(qiskit_aer, "__version__", "unsupported")
+    standard = Mock(wraps=qiskit_aer.AerSimulator.run)
+    monkeypatch.setattr(
+        qiskit_aer.AerSimulator, "run", lambda *a, **kw: standard(*a, **kw)
+    )
+    check([0.7])
+    standard.assert_called_once()
+
+
 @pytest.mark.parametrize("mutation", ["append", "gate", "provider_cache", "job_gate"])
 def test_result_mutation_does_not_change_vqa_template(mutation: str) -> None:
     vqa = VQAModule(QCircuit([X(0)]), DEVICE)

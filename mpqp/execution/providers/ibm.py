@@ -7,7 +7,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from numbers import Real
+from threading import local
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
+from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from mpqp import QCircuit
 from mpqp.core._keys import ObjectKey, Snapshot
@@ -993,6 +996,75 @@ def generate_qiskit_noise_model(
     return noise_model, modified_circuit
 
 
+@dataclass
+class _AerAssembly:
+    sources: tuple[QuantumCircuit, ...]
+    circuits: list[QuantumCircuit]
+    native: list[Any]
+    indices: list[Any]
+
+
+class _AerAssemblies(local):
+    def __init__(self) -> None:
+        self.by_owner: WeakKeyDictionary[object, _AerAssembly] = WeakKeyDictionary()
+
+
+_assemblies = _AerAssemblies()
+
+
+def _run_prepared_statevectors(
+    backend: AerSimulator,
+    owner: object,
+    sources: tuple[QuantumCircuit, ...],
+    templates: list[QuantumCircuit],
+    binds: list[dict[Parameter, list[float]]],
+) -> QiskitResult | None:
+    """Reuse one native assembly per private VQA module and calling thread."""
+    import qiskit_aer
+
+    # AerSimulator.run reassembles even with parameter_binds. Only use the
+    # private synchronous pipeline on the version with a tested native ABI.
+    if qiskit_aer.__version__ != "0.17.2":
+        return None
+    from qiskit_aer.backends.aer_compiler import assemble_circuits, generate_aer_config
+
+    cache = _assemblies.by_owner
+    try:
+        plan = cache.get(owner)
+    except TypeError:
+        return None
+    if plan is None or len(plan.sources) != len(sources) or any(
+        a is not b for a, b in zip(plan.sources, sources)
+    ):
+        circuits, noise = backend._compile(templates, shots=0)  # pyright: ignore[reportPrivateUsage]
+        if noise is not None:
+            return None
+        if backend._target is None:  # pyright: ignore[reportPrivateUsage]
+            native, indices = assemble_circuits(circuits)
+        else:
+            native, indices = assemble_circuits(
+                circuits, backend.configuration().basis_gates
+            )
+        for i, circuit in enumerate(native):
+            circuit.circ_id = i
+        plan = _AerAssembly(sources, circuits, native, indices)
+    parameters = backend._convert_binds(  # pyright: ignore[reportPrivateUsage]
+        plan.circuits, binds, plan.indices
+    )
+    config = generate_aer_config(
+        plan.circuits, backend.options, shots=0, parameterizations=parameters  # pyright: ignore[reportArgumentType]
+    )
+    output = backend._execute_circuits(  # pyright: ignore[reportPrivateUsage]
+        plan.native, None, config
+    )
+    if not isinstance(output, dict) or not output.get("success"):
+        cache.pop(owner, None)
+        return None
+    output["job_id"] = str(uuid4())
+    cache[owner] = plan
+    return backend._format_results(output)  # pyright: ignore[reportPrivateUsage]
+
+
 def _run_aer_binding(
     job: Job,
     binding: CircuitBinding,
@@ -1025,6 +1097,7 @@ def _run_aer_binding(
         translated = translate_binding_circuits(binding, device, backend_sim=backend)
 
     templates: list[QuantumCircuit] = []
+    sources: list[QuantumCircuit] = []
     parameter_binds: list[dict[Parameter, list[float]]] = []
     experiment_contexts: list[ExecutionContext] = []
     for (circuit_id, _), contexts in groups.items():
@@ -1039,6 +1112,7 @@ def _run_aer_binding(
             assert isinstance(unmeasured, QuantumCircuit)
             template = unmeasured.copy()
             if job.job_type == JobType.STATE_VECTOR:
+                sources.append(unmeasured)
                 template.save_statevector()  # pyright: ignore[reportAttributeAccessIssue]
             else:
                 measure = context_job.measure
@@ -1079,13 +1153,28 @@ def _run_aer_binding(
 
     shots = 0 if job.job_type == JobType.STATE_VECTOR else binding.shots
     job.status = JobStatus.RUNNING
-    simulation = backend.run(
-        templates,
-        shots=1024 if shots is None else shots,
-        parameter_binds=parameter_binds if any(parameter_binds) else None,
-    )
-    job.id = simulation.job_id()
-    raw_result = simulation.result()
+    owner = binding._template_owner  # pyright: ignore[reportPrivateUsage]
+    raw_result = None
+    if (
+        owner is not None
+        and device is IBMDevice.AER_SIMULATOR
+        and sources
+        and all(parameter_binds)
+        and not binding.is_noisy
+    ):
+        raw_result = _run_prepared_statevectors(
+            backend, owner, tuple(sources), templates, parameter_binds
+        )
+    if raw_result is None:
+        simulation = backend.run(
+            templates,
+            shots=1024 if shots is None else shots,
+            parameter_binds=parameter_binds if any(parameter_binds) else None,
+        )
+        job.id = simulation.job_id()
+        raw_result = simulation.result()
+    else:
+        job.id = raw_result.job_id
     ordered: dict[int, Result] = {}
     for index, context in enumerate(experiment_contexts):
         context.job.id = job.id
@@ -1346,9 +1435,7 @@ def _submit_remote_ibm(
     check_job_compatibility(job)
     runtime_target = session if session is not None else backend
     if qiskit_params is not None:
-        job._ibm_instance = (
-            qiskit_params.instance
-        )  # pyright: ignore[reportPrivateUsage]
+        job._ibm_instance = qiskit_params.instance  # pyright: ignore[reportPrivateUsage]
     runtime_options = qiskit_params.get_options() if qiskit_params is not None else {}
 
     if TYPE_CHECKING:
@@ -1362,9 +1449,7 @@ def _submit_remote_ibm(
             sampler = Runtime_Sampler(mode=runtime_target, options=runtime_options)
             ibm_job = sampler.run(binding.pubs, shots=binding.shots)
             return (
-                job._accept_remote_id(
-                    ibm_job.job_id()
-                ),  # pyright: ignore[reportPrivateUsage]
+                job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
                 ibm_job,
             )
         estimator = Runtime_Estimator(mode=runtime_target, options=runtime_options)
@@ -1377,9 +1462,7 @@ def _submit_remote_ibm(
         setattr(estimator.options, "default_shots", binding.shots)
         ibm_job = estimator.run(binding.pubs)
         return (
-            job._accept_remote_id(
-                ibm_job.job_id()
-            ),  # pyright: ignore[reportPrivateUsage]
+            job._accept_remote_id(ibm_job.job_id()),  # pyright: ignore[reportPrivateUsage]
             ibm_job,
         )
 
