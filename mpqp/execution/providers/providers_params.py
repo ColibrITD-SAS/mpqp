@@ -19,7 +19,7 @@ class ProviderParams:
 
 class QiskitParams(ProviderParams):
     """
-    Class meant to regroup all IBM specific parameters for remote execution.
+    IBM execution parameters.
 
     Args:
         instance: IBM Quantum instance on which the job(s) should be sent.
@@ -27,6 +27,8 @@ class QiskitParams(ProviderParams):
             selected Q-CTRL function.
         qctrl_function: Optional Q-CTRL Qiskit Function used instead of the
             standard IBM Runtime primitives.
+        seed_simulator: Optional unsigned 32-bit seed for local Aer basis
+            sampling. Each job restarts the stream.
 
     Example:
         Configure tags and private execution for an IBM Runtime job:
@@ -50,7 +52,13 @@ class QiskitParams(ProviderParams):
         instance: Optional[str] = None,
         options: Optional[dict[str, Any]] = None,
         qctrl_function: Optional["RunnableQiskitFunction"] = None,
+        seed_simulator: Optional[int] = None,
     ):
+        if seed_simulator is not None and (
+            type(seed_simulator) is not int or not 0 <= seed_simulator < 2**32
+        ):
+            raise ValueError("seed_simulator must be an unsigned 32-bit integer.")
+        self.seed_simulator = seed_simulator
         self.instance = instance
         self.options = deepcopy(options) if options is not None else {}
         self.qctrl_function = qctrl_function

@@ -20,11 +20,70 @@ from mpqp import (
     T,
     run,
 )
-from mpqp.measures import pX, pZ
+from mpqp.measures import pI, pX, pZ
+from mpqp.tools.errors import DeviceJobIncompatibleError
 from mpqp.translation.qasm.qasm_to_cirq import qasm2_to_cirq_Circuit
 
 if TYPE_CHECKING:
     from cirq.circuits.circuit import Circuit
+
+
+@pytest.mark.provider("cirq")
+def test_processor_observables_after_routing_swaps():
+    angles = [0.4, 1.2, 2.6]
+    measure = ExpectationMeasure(
+        [Observable(pZ @ pI @ pI), Observable(pI @ pZ @ pI), Observable(pI @ pI @ pZ)],
+        shots=4096,
+    )
+    circuit = QCircuit(
+        [Rx(angle, i) for i, angle in enumerate(angles)]
+        + [CZ(0, 1), CZ(1, 2), CZ(2, 0), measure]
+    )
+    values = run(circuit, GOOGLEDevice.PROCESSOR_WEBER).expectation_values
+    assert isinstance(values, dict)
+    np.testing.assert_allclose(
+        [values[f"observable_{i}"] for i in range(3)], np.cos(angles), atol=0.08
+    )
+
+
+@pytest.mark.provider("cirq")
+@pytest.mark.parametrize(
+    "device", [GOOGLEDevice.PROCESSOR_WEBER, GOOGLEDevice.PROCESSOR_RAINBOW]
+)
+@pytest.mark.parametrize("optimize", [True, False])
+def test_processor_observable_order(device: GOOGLEDevice, optimize: bool):
+    angles = [0.4, 1.2]
+    measure = ExpectationMeasure(
+        [Observable(pZ @ pI), Observable(pI @ pZ)],
+        shots=4096,
+        optimize_measurement=optimize,
+    )
+    circuit = QCircuit([Rx(angles[0], 0), Rx(angles[1], 1), CZ(0, 1), measure])
+    values = run(circuit, device).expectation_values
+    assert isinstance(values, dict)
+    np.testing.assert_allclose(
+        [values["observable_0"], values["observable_1"]], np.cos(angles), atol=0.08
+    )
+
+
+@pytest.mark.provider("cirq")
+@pytest.mark.parametrize(
+    "device", [GOOGLEDevice.PROCESSOR_WEBER, GOOGLEDevice.PROCESSOR_RAINBOW]
+)
+def test_processor_requires_shots(device: GOOGLEDevice):
+    assert device.supports_observable()
+    assert not device.supports_observable_ideal()
+    circuit = QCircuit([Rx(0.4, 0), ExpectationMeasure(Observable(pZ), shots=0)])
+    with pytest.raises(DeviceJobIncompatibleError):
+        run(circuit, device)
+
+
+@pytest.mark.provider("cirq")
+def test_cirq_ideal_observable():
+    device = GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
+    assert device.supports_observable_ideal()
+    circuit = QCircuit([Rx(0.4, 0), ExpectationMeasure(Observable(pZ), shots=0)])
+    assert run(circuit, device).expectation_values == pytest.approx(np.cos(0.4))
 
 
 @pytest.mark.provider("cirq")

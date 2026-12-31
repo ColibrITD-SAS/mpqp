@@ -614,11 +614,7 @@ class GOOGLEDevice(AvailableDevice):
         }
 
     def supports_observable_ideal(self) -> bool:
-        return self in {
-            GOOGLEDevice.PROCESSOR_RAINBOW,
-            GOOGLEDevice.PROCESSOR_WEBER,
-            GOOGLEDevice.CIRQ_LOCAL_SIMULATOR,
-        }
+        return self == GOOGLEDevice.CIRQ_LOCAL_SIMULATOR
 
     def associated_sdk(self) -> Language:
         return Language.CIRQ

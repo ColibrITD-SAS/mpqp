@@ -10,7 +10,6 @@ from copy import deepcopy
 from enum import Enum, auto
 from functools import reduce
 from numbers import Real
-from operator import mul
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, overload
 
 import numpy as np
@@ -1408,32 +1407,30 @@ class PauliStringMonomial(PauliString):
             return self.coef * (braket_sum)  # pyright: ignore[reportOperatorIssue]
         elif language == Language.CIRQ:
             from cirq.devices.line_qubit import LineQubit
+            from cirq.ops.pauli_string import PauliString as CirqPauliString
+            from sympy import Expr
 
-            if TYPE_CHECKING:
-                from cirq.ops.identity import IdentityGate as CirqI
-                from cirq.ops.pauli_gates import Pauli as CirqPauli
-                from cirq.ops.pauli_string import (
-                    PauliString as CirqPauliString,  # pyright: ignore[reportUnusedImport]
+            if circuit is None:
+                all_qubits = LineQubit.range(self.nb_qubits)
+            else:
+                from mpqp.translation.cirq import FinalQubitOrder
+
+                order = next(
+                    (tag for tag in circuit.tags if isinstance(tag, FinalQubitOrder)),
+                    None,
                 )
+                all_qubits = order.qubits if order else sorted(circuit.all_qubits())
 
-            all_qubits = (
-                LineQubit.range(self.nb_qubits)
-                if circuit is None
-                else sorted(
-                    set(
-                        qubit
-                        for moment in circuit
-                        for op in moment.operations
-                        for qubit in op.qubits
-                    )
-                )
-            )
-
-            cirq_atoms: list[Union[CirqPauli, CirqI, CirqPauliString]] = [
+            cirq_atoms = [
                 atom.to_other_language(Language.CIRQ, target=all_qubits[index])
                 for index, atom in enumerate(self.atoms)
             ]
-            return reduce(mul, cirq_atoms) * self.coef
+            product = CirqPauliString(cirq_atoms)
+            if isinstance(self.coef, Expr):
+                return product.with_coefficient(self.coef)
+            if isinstance(self.coef, (Real, float, complex)):
+                return product.with_coefficient(complex(self.coef))
+            raise TypeError("Expected a numeric coefficient or a SymPy expression.")
         elif language == Language.TKET:
             return PauliString.to_other_language(self, Language.TKET, targets=targets)
         else:

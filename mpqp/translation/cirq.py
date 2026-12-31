@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from mpqp.core.instruction.gates.gate import Gate
 from mpqp.core.instruction.gates.gate_decomposition import resolve_gate
@@ -12,6 +12,7 @@ from mpqp.environment.var_cache import (
 if TYPE_CHECKING:
     from typing import Protocol
 
+    from cirq.ops.raw_types import Qid
     from sympy import Expr
 
     # Cirq's value_equality decorator erases the decorated classes' static types.
@@ -25,6 +26,12 @@ if TYPE_CHECKING:
     class _CirqGlobalPhaseGate(Protocol):
         @property
         def coefficient(self) -> complex | Expr: ...
+
+
+class FinalQubitOrder(NamedTuple):
+    """Physical qubits in logical order after routing."""
+
+    qubits: tuple["Qid", ...]
 
 
 if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
@@ -99,9 +106,7 @@ if InstalledProviders.CIRQ in _INSTALLED_MPQP_PROVIDERS:
                     if isinstance(gate, cirq_gate)
                 )
                 eigen_gate = cast("_CirqEigenGate", gate)
-                angle = (
-                    eigen_gate.exponent * np.pi  # pyright: ignore[reportOperatorIssue]
-                )
+                angle = eigen_gate.exponent * np.pi
                 c.add(rotation(angle, targets[0], targets[1]))
                 if eigen_gate.global_shift != -0.5:
                     c.input_g_phase += float(angle * (eigen_gate.global_shift + 0.5))

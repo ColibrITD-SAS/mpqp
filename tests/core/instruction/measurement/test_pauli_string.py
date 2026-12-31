@@ -246,7 +246,7 @@ def test_subs(
     subs_dict: dict[str, Union[float, int]],
     expected_ps: PauliString,
 ):
-    result_ps = init_ps.subs(subs_dict)  # pyright: ignore
+    result_ps = init_ps.subs(subs_dict)
     assert result_ps == expected_ps
 
 
@@ -619,6 +619,20 @@ def test_to_other_language_cirq(
         )
         == pauli_strings[Language.CIRQ]()
     )
+
+
+@pytest.mark.provider("cirq")
+def test_cirq_symbolic_monomial():
+    from cirq.ops.pauli_string import PauliString as CirqPauliString
+
+    from mpqp.core.instruction.measurement.pauli_string import PauliStringMonomial
+
+    x = symbols("x")
+    result = PauliStringMonomial(x, [pX, pI, pZ]).to_other_language(Language.CIRQ)
+    assert not isinstance(result, list)
+    assert isinstance(result, CirqPauliString)
+    assert result.coefficient == x
+    assert dict(result) == {LineQubit(0): Cirq_X, LineQubit(2): Cirq_Z}
 
 
 @pytest.mark.provider("braket")

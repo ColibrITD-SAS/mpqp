@@ -363,11 +363,18 @@ def run_ibm(
         This function is not meant to be used directly, please use
         :func:`~mpqp.execution.runner.run` instead.
     """
+    seed = qiskit_params.seed_simulator if qiskit_params is not None else None
+    if seed is not None and (
+        job.device.is_remote()
+        or job.job_type != JobType.SAMPLE
+        or (qiskit_params is not None and qiskit_params.qctrl_function is not None)
+    ):
+        raise ValueError("seed_simulator requires local Aer basis sampling.")
     if qiskit_params is not None and qiskit_params.qctrl_function is not None:
         return run_qctrl_function(job, qiskit_params)
 
     if not job.device.is_remote():
-        return run_aer(job)
+        return run_aer(job, seed)
 
     if job.mode == ExecutionMode.SESSION:
         return run_remote_ibm_session(job, qiskit_params)
@@ -1125,6 +1132,7 @@ def _run_noisy_aer_binding(
     binding: CircuitBinding,
     device: IBMDevice,
     resolved: list[BindingExecution],
+    seed_simulator: int | None,
 ) -> BatchResult:
     groups: list[_NoisyAerGroup] = []
     groups_by_circuit: dict[int, _NoisyAerGroup] = {}
@@ -1161,18 +1169,22 @@ def _run_noisy_aer_binding(
                 job, binding, backend, executions, translated, estimator
             )
         else:
+            if seed_simulator is not None:
+                assert backend is not None
+                backend.set_options(seed_simulator=(seed_simulator + len(ordered)) % 2**32)
             results = _run_aer_binding(job, binding, backend, executions, translated)
         assert isinstance(results, BatchResult)
         ordered.update(zip(group.indices, results))
     return BatchResult([ordered[index] for index in range(len(resolved))])
 
 
-def run_aer(job: Job) -> Result | BatchResult:
+def run_aer(job: Job, seed_simulator: int | None = None) -> Result | BatchResult:
     """Executes the job on the right AER local simulator precised in the job in
     parameter.
 
     Args:
         job: Job to be executed.
+        seed_simulator: Optional seed for basis sampling.
 
     Returns:
         the result of the job.
@@ -1196,7 +1208,7 @@ def run_aer(job: Job) -> Result | BatchResult:
         binding = job.circuit
         resolved = job._get_binding_executions()  # pyright: ignore[reportPrivateUsage]
         if isinstance(job.device, IBMDevice) and binding.is_noisy:
-            return _run_noisy_aer_binding(job, binding, job.device, resolved)
+            return _run_noisy_aer_binding(job, binding, job.device, resolved, seed_simulator)
 
         if isinstance(job.device, StaticIBMSimulatedDevice):
             if binding.is_noisy:
@@ -1215,6 +1227,8 @@ def run_aer(job: Job) -> Result | BatchResult:
             return _run_aer_observable_binding(job, binding, backend_sim, resolved)
         elif job.job_type in (JobType.SAMPLE, JobType.STATE_VECTOR):
             assert backend_sim is not None
+            if seed_simulator is not None:
+                backend_sim.set_options(seed_simulator=seed_simulator)
             return _run_aer_binding(job, binding, backend_sim, resolved)
 
         raise ValueError(f"Job type {job.job_type} not handled in CircuitBinding.")
@@ -1261,6 +1275,8 @@ def run_aer(job: Job) -> Result | BatchResult:
         if TYPE_CHECKING:
             assert job.measure is not None
         job.status = JobStatus.RUNNING
+        if seed_simulator is not None:
+            backend_sim.set_options(seed_simulator=seed_simulator)
         job_sim = backend_sim.run(qiskit_circuit, shots=job.measure.shots)
         job.id = job_sim.job_id()
         result_sim = job_sim.result()

@@ -254,7 +254,9 @@ def run_cirq_observable(
         expectation_values = {}
         for obs in job.measure.observables:
 
-            if job.device not in obs.pre_transpiled:
+            if isinstance(job.device, GOOGLEDevice) and job.device.is_processor():
+                cirq_obs = obs.to_other_language(Language.CIRQ, circuit=circuit)
+            elif job.device not in obs.pre_transpiled:
                 cirq_obs = obs.to_other_language(
                     language=Language.CIRQ, circuit=circuit
                 )
@@ -271,7 +273,7 @@ def run_cirq_observable(
                 local_result = simulator.get_sampler(
                     job.device.value
                 ).sample_expectation_values(
-                    circuit + cirq_obs,
+                    circuit,
                     observables=cirq_obs,
                     num_samples=job.measure.shots,
                 )
@@ -569,6 +571,15 @@ def run_local_processor(job: Job) -> Result:
             f"{job.device} instead"
         )
 
+    if (
+        isinstance(job.measure, ExpectationMeasure)
+        and job.measure.shots == 0
+        and not job.device.supports_observable_ideal()
+    ):
+        raise DeviceJobIncompatibleError(
+            f"Device {job.device.name} requires shots > 0 for observables."
+        )
+
     from cirq.circuits.circuit import Circuit as CirqCircuit
     from cirq_google.engine.simulated_local_engine import SimulatedLocalEngine
     from cirq_google.engine.simulated_local_processor import SimulatedLocalProcessor
@@ -605,14 +616,6 @@ def run_local_processor(job: Job) -> Result:
             f"Does not handle {job.job_type} for processor for the moment"
         )
     elif job.job_type == JobType.OBSERVABLE:
-
-        if TYPE_CHECKING:
-            assert isinstance(job.measure, ExpectationMeasure)
-
-        if job.measure.shots == 0:
-            raise DeviceJobIncompatibleError(
-                f"Device {job.device.name} need shots != 0."
-            )
         return run_cirq_observable(job, cirq_circuit, simulator)
     elif job.job_type == JobType.SAMPLE:
         if TYPE_CHECKING:

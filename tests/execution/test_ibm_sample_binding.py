@@ -27,6 +27,36 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.provider("qiskit")
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_aer_sampling_seed(batched: bool, monkeypatch: pytest.MonkeyPatch):
+    from qiskit_aer import AerSimulator
+
+    seeds = []
+    original = AerSimulator.run
+
+    def record(simulator: AerSimulator, circuits: Any, **options: Any):
+        seeds.append(simulator.options.seed_simulator)
+        return original(simulator, circuits, **options)
+
+    monkeypatch.setattr(AerSimulator, "run", record)
+
+    def sample(params: QiskitParams | None):
+        circuit = QCircuit([Ry(np.pi / 2, 0), BasisMeasure(shots=512)])
+        if batched:
+            results = run(
+                CircuitBinding([circuit, circuit]),
+                IBMDevice.AER_SIMULATOR,
+                provider_params=params,
+            )
+            return [item.counts for item in results]
+        return [run(circuit, IBMDevice.AER_SIMULATOR, provider_params=params).counts]
+
+    params = QiskitParams(seed_simulator=0)
+    assert sample(params) == sample(params)
+    sample(None)
+    assert seeds == [0, 0, None]
+
+
 @pytest.mark.parametrize("shots", [0, 32])
 def test_aer_binding_preserves_interleaved_results(
     monkeypatch: pytest.MonkeyPatch, shots: int
@@ -149,11 +179,12 @@ def test_aer_binding_on_static_ibm_simulator(monkeypatch: pytest.MonkeyPatch) ->
 
     original_run = AerSimulator.run
 
-    def seeded_run(simulator: AerSimulator, *args: Any, **kwargs: Any):
-        assert getattr(simulator.options, "noise_model") is not None
-        return original_run(simulator, *args, seed_simulator=123, **kwargs)
+    def check_options(simulator: AerSimulator, *args: Any, **kwargs: Any):
+        assert simulator.options.noise_model is not None
+        assert simulator.options.seed_simulator == 123
+        return original_run(simulator, *args, **kwargs)
 
-    monkeypatch.setattr(AerSimulator, "run", seeded_run)
+    monkeypatch.setattr(AerSimulator, "run", check_options)
     theta = Symbol("theta")
     circuit = QCircuit([Ry(theta, 0)])
     values: list[BindingParameters] = [{theta: 0}, {theta: np.pi}]
@@ -165,7 +196,7 @@ def test_aer_binding_on_static_ibm_simulator(monkeypatch: pytest.MonkeyPatch) ->
         noises=[AmplitudeDamping(1.0, targets=[0])],
     )
     with pytest.warns(UserWarning, match="NoiseModel are ignored"):
-        result = run(binding, device)
+        result = run(binding, device, provider_params=QiskitParams(seed_simulator=123))
     assert result[0].counts[0] > 900
     assert result[1].counts[1] > 900
 

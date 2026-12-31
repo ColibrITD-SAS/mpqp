@@ -2003,6 +2003,8 @@ class QCircuit:
                     create_device_from_processor_id,
                 )
 
+                from mpqp.translation.cirq import FinalQubitOrder
+
                 cirq_device = create_device_from_processor_id(device.value)
                 if cirq_device.metadata is None:
                     raise ValueError(
@@ -2012,12 +2014,16 @@ class QCircuit:
                 # For some processors, the circuits need to be optimized for the
                 # architecture. This is done here.
                 router = RouteCQC(cirq_device.metadata.nx_graph)
-                route_circ, _, _ = router.route_circuit(cirq_circuit)
+                route_circ, initial, final = router.route_circuit(cirq_circuit)
+                order = FinalQubitOrder(
+                    tuple(final[initial[q]] for q in sorted(initial))
+                )
                 cirq_circuit = optimize_for_target_gateset(
                     route_circ, gateset=SqrtIswapTargetGateset()
                 )
 
                 cirq_device.validate_circuit(cirq_circuit)
+                cirq_circuit = cirq_circuit.with_tags(order)
             return cirq_circuit
         elif isinstance(device, AWSDevice):
             if job_type == JobType.STATE_VECTOR:

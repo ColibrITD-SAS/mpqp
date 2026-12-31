@@ -489,6 +489,7 @@ def test_byte_budgeted_blocks_preserve_payload_order_and_metadata(
         # Aer supplies the deterministic bits. Use common draws for the H qubit
         # because changing the batch size also changes Aer's experiment seeds.
         counts = get_counts(raw, experiment)
+        assert isinstance(counts, dict)
         prefix = next(iter(counts))[0]
         assert set(counts).issubset({f"{prefix}01", f"{prefix}11"})
         assert sum(counts.values()) == len(draws)
@@ -516,16 +517,10 @@ def test_byte_budgeted_blocks_preserve_payload_order_and_metadata(
             visited.append(vector)
             yield vector
 
-    blocks = vqa.iter_evaluate_batches(points(), 2 * row_bytes)
-    assert not visited
-    offset = 0
-    for block_length in (2, 2, 1):
-        block = next(blocks)
-        assert len(block) == block_length
-        assert visited == vectors[: offset + block_length]
+    def check_block(block: tuple[tuple[Result, ...], ...], offset: int) -> None:
         for row, reference, (angle,) in zip(
             block,
-            expected[offset : offset + block_length],
+            expected[offset : offset + len(block)],
             visited[offset:],
             strict=True,
         ):
@@ -557,8 +552,17 @@ def test_byte_budgeted_blocks_preserve_payload_order_and_metadata(
                 assert result.job.measure == baseline.job.measure
                 assert result.shots == baseline.shots
                 assert result.input_circuit == baseline.input_circuit
-        released = ref(state)
-        del block, row, state, samples, result
+
+    blocks = vqa.iter_evaluate_batches(points(), 2 * row_bytes)
+    assert not visited
+    offset = 0
+    for block_length in (2, 2, 1):
+        block = next(blocks)
+        assert len(block) == block_length
+        assert visited == vectors[: offset + block_length]
+        check_block(block, offset)
+        released = ref(block[-1][0])
+        del block
         assert released() is None
         offset += block_length
     assert next(blocks, None) is None

@@ -534,9 +534,9 @@ class VQAModule:
                 raise RuntimeError("Provider returned an unexpected result count.")
             for (point_index, circuit_index), result in zip(positions, batch):
                 if isolate_results:
-                    result._isolate_binding_context(
+                    result._isolate_binding_context(  # pyright: ignore[reportPrivateUsage]
                         defer_circuit_copy
-                    )  # pyright: ignore[reportPrivateUsage]
+                    )
                 ordered[point_index * width + circuit_index] = result
 
         def rows() -> tuple[tuple[Result, ...], ...]:
@@ -631,15 +631,11 @@ class VQAModule:
                             )
                     else:
                         notify = partial(record, positions)
-                        job._on_remote_accept = (
-                            notify  # pyright: ignore[reportPrivateUsage]
-                        )
+                        job._on_remote_accept = notify  # pyright: ignore[reportPrivateUsage]
                         try:
                             batch = chunk.execute()
                         finally:
-                            job._on_remote_accept = (
-                                None  # pyright: ignore[reportPrivateUsage]
-                            )
+                            job._on_remote_accept = None  # pyright: ignore[reportPrivateUsage]
                     for item, source in zip(batch, chunk.source_circuits):
                         item.input_circuit = source
                     store(batch, positions)
