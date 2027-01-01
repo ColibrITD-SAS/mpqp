@@ -2,16 +2,17 @@ from configparser import ConfigParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
 
-from termcolor import colored
-
 if TYPE_CHECKING:
     from boto3.session import Session as Boto3Session
     from braket.devices.device import Device as BraketDevice
 
 from mpqp.environment.env_manager import (
     get_env_variable,
+    is_session_env_variable,
     remove_env_variable,
+    remove_session_env_variable,
     save_env_variable,
+    set_session_env_variable,
 )
 from mpqp.execution.devices import AWSDevice
 from mpqp.tools.errors import AWSBraketRemoteExecutionError
@@ -468,7 +469,7 @@ def update_aws_credentials_file(
     profile_name: str,
     access_key_id: str,
     secret_access_key: str,
-    session_token: str,
+    session_token: Optional[str],
     region: str,
     *,
     overwrite_existing: bool = False,
@@ -501,7 +502,8 @@ def update_aws_credentials_file(
     credentials.add_section(profile_name)
     credentials[profile_name]["aws_access_key_id"] = access_key_id
     credentials[profile_name]["aws_secret_access_key"] = secret_access_key
-    credentials[profile_name]["aws_session_token"] = session_token
+    if session_token is not None:
+        credentials[profile_name]["aws_session_token"] = session_token
 
     if not config.has_section(config_profile_name):
         config.add_section(config_profile_name)
@@ -516,83 +518,272 @@ def update_aws_credentials_file(
     )
 
 
-def configure_account_profile(
-    profile_name: Optional[str] = None,
-) -> tuple[str, list[Any]]:
+_ENVIRONMENT_CREDENTIAL_KEYS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_DEFAULT_REGION",
+)
+
+
+def _has_environment_credentials() -> bool:
+    """Whether in-memory access keys were configured with ``persist=False``."""
+    return (
+        is_session_env_variable("BRAKET_AUTH_METHOD")
+        and get_env_variable("BRAKET_AUTH_METHOD") == "ENVIRONMENT"
+    )
+
+
+def _drop_environment_credentials() -> None:
+    import os
+
+    for key in _ENVIRONMENT_CREDENTIAL_KEYS:
+        os.environ.pop(key, None)
+
+
+def _check_managed_profile(previous_settings: dict[str, str]) -> bool:
+    """Whether the MPQP-managed temporary profile can be (re)written.
+
+    Raises:
+        AWSBraketRemoteExecutionError: If a profile with the same name exists
+            but was not created by MPQP.
+    """
+    reuse_managed_profile = (
+        previous_settings["BRAKET_AUTH_METHOD"] == "TEMPORARY"
+        and previous_settings["BRAKET_PROFILE"] == "mpqp-temporary"
+    )
+    credentials_file, config_file = _get_aws_files()
+    credentials = _load_aws_file(credentials_file)
+    config = _load_aws_file(config_file)
+    profile_exists = credentials.has_section("mpqp-temporary") or config.has_section(
+        "profile mpqp-temporary"
+    )
+    if profile_exists and not reuse_managed_profile:
+        raise AWSBraketRemoteExecutionError(
+            "AWS profile 'mpqp-temporary' already exists and was not created by "
+            "MPQP. Rename or remove it before configuring short-term credentials."
+        )
+    return reuse_managed_profile
+
+
+def config_aws_braket_profile(
+    profile_name: str,
+    *,
+    persist: bool = True,
+    check: bool = True,
+    overwrite: bool = True,
+) -> None:
     """Configure MPQP to use an existing AWS profile.
 
     When replacing MPQP-managed temporary credentials, profiles that depend on
     those credentials are rejected without changing the current configuration.
+
+    Args:
+        profile_name: Name of the AWS profile to use.
+        persist: If ``False``, only the profile name is kept in memory for the
+            current Python session and nothing is written on disk.
+        check: If ``True``, the profile is authenticated before anything is
+            written, and the configuration is left untouched if it fails.
+        overwrite: If ``False``, an already configured account is not replaced.
+
+    Raises:
+        AWSBraketRemoteExecutionError: If the account is already configured and
+            ``overwrite`` is ``False``, if the profile cannot be authenticated,
+            or if it cannot be selected.
+
+    Example:
+        >>> config_aws_braket_profile("my-profile", persist=False)
     """
+    if not overwrite and get_env_variable("BRAKET_CONFIGURED") == "True":
+        raise AWSBraketRemoteExecutionError(
+            "An Amazon Braket account is already configured and overwrite is "
+            "disabled."
+        )
+
+    previous_settings = _get_mpqp_aws_settings()
+    was_environment = _has_environment_credentials()
+
+    if check:
+        identity_center_profile = False
+        try:
+            identity_center_profile = _is_identity_center_profile(profile_name)
+            profile_region = _get_aws_profile_region(profile_name)
+            if profile_region is None:
+                raise AWSBraketRemoteExecutionError(
+                    f"AWS profile '{profile_name}' has no default region. Add a "
+                    "region to the profile before selecting it in MPQP."
+                )
+            session = get_boto3_session(
+                profile_name=profile_name,
+                region_name=profile_region,
+            )
+            session.client("sts").get_caller_identity()
+        except AWSBraketRemoteExecutionError:
+            raise
+        except Exception as error:
+            message = (
+                f"Unable to authenticate with AWS profile '{profile_name}'. Verify "
+                "that the profile exists and its credentials are valid."
+            )
+            if identity_center_profile:
+                message += (
+                    "\nIf its IAM Identity Center session has expired, run "
+                    f"'aws sso login --profile {profile_name}', then try again."
+                )
+            raise AWSBraketRemoteExecutionError(f"{message}\nTrace: {error}")
+
+    if persist:
+        try:
+            _switch_aws_profile(profile_name, previous_settings)
+        except Exception as error:
+            raise AWSBraketRemoteExecutionError(
+                "Unable to select the AWS profile without safely removing the "
+                f"previous configuration.\nTrace: {error}"
+            )
+    else:
+        set_session_env_variable("BRAKET_PROFILE", profile_name)
+        set_session_env_variable("BRAKET_CONFIGURED", "True")
+    if was_environment:
+        _drop_environment_credentials()
+        remove_session_env_variable("BRAKET_AUTH_METHOD")
+        remove_session_env_variable("AWS_DEFAULT_REGION")
+
+
+def configure_account_profile(
+    profile_name: Optional[str] = None,
+) -> tuple[str, list[Any]]:
+    """Ask for an existing AWS profile name if needed, and configure MPQP to
+    use it. See :func:`config_aws_braket_profile`."""
 
     if profile_name is None:
         profile_name = input("Enter AWS profile name: ").strip()
     if not profile_name:
         return "AWS profile name is required.", []
 
-    previous_settings = _get_mpqp_aws_settings()
-
-    identity_center_profile = False
     try:
-        identity_center_profile = _is_identity_center_profile(profile_name)
-        profile_region = _get_aws_profile_region(profile_name)
-        if profile_region is None:
-            return (
-                f"AWS profile '{profile_name}' has no default region. Add a region "
-                "to the profile before selecting it in MPQP.",
-                [],
-            )
-        session = get_boto3_session(
-            profile_name=profile_name,
-            region_name=profile_region,
-        )
-        session.client("sts").get_caller_identity()
-    except Exception as error:
-        message = (
-            f"Unable to authenticate with AWS profile '{profile_name}'. Verify "
-            "that the profile exists and its credentials are valid."
-        )
-        if identity_center_profile:
-            message += (
-                "\nIf its IAM Identity Center session has expired, run "
-                f"'aws sso login --profile {profile_name}', then try again."
-            )
-        return f"{message}\nTrace: {error}", []
-
-    try:
-        _switch_aws_profile(profile_name, previous_settings)
-    except Exception as error:
-        return (
-            "Unable to select the AWS profile without safely removing the "
-            f"previous configuration.\nTrace: {error}",
-            [],
-        )
+        config_aws_braket_profile(profile_name)
+    except AWSBraketRemoteExecutionError as error:
+        return str(error), []
 
     return f"AWS profile '{profile_name}' configured successfully.", []
 
 
-def configure_account_temporary_credentials() -> tuple[str, list[Any]]:
-    """Configure short-term credentials in a profile managed by MPQP."""
+def config_aws_braket_account(
+    access_key_id: str,
+    secret_access_key: str,
+    region: str,
+    session_token: Optional[str] = None,
+    *,
+    persist: bool = True,
+    check: bool = True,
+    overwrite: bool = True,
+) -> None:
+    """Configure AWS access keys for Amazon Braket.
 
-    profile_name = "mpqp-temporary"
-    previous_settings = _get_mpqp_aws_settings()
-    configured_profile = previous_settings["BRAKET_PROFILE"]
-    reuse_managed_profile = (
-        previous_settings["BRAKET_AUTH_METHOD"] == "TEMPORARY"
-        and configured_profile == profile_name
-    )
-    credentials_file, config_file = _get_aws_files()
-    credentials = _load_aws_file(credentials_file)
-    config = _load_aws_file(config_file)
-    profile_exists = credentials.has_section(profile_name) or config.has_section(
-        f"profile {profile_name}"
-    )
-    if profile_exists and not reuse_managed_profile:
-        return (
-            f"AWS profile '{profile_name}' already exists and was not created by "
-            "MPQP. Rename or remove it before configuring short-term credentials.",
-            [],
+    When persisted, the keys are stored in the AWS profile ``mpqp-temporary``,
+    managed by MPQP. Otherwise they are only set in the environment of the
+    current Python process.
+
+    Args:
+        access_key_id: AWS access key ID.
+        secret_access_key: AWS secret access key.
+        region: AWS region.
+        session_token: AWS session token, for short-term credentials.
+        persist: If ``False``, nothing is written on disk: the keys are set in
+            ``os.environ`` (``AWS_ACCESS_KEY_ID``, ``AWS_SECRET_ACCESS_KEY``,
+            ``AWS_SESSION_TOKEN``, ``AWS_DEFAULT_REGION``), replacing any value
+            already set there; they are removed by a later persisted
+            configuration or by :func:`delete_aws_braket_account`.
+        check: If ``True``, the keys are tested before anything is written, and
+            the configuration is left untouched if they are refused.
+        overwrite: If ``False``, an already configured account is not replaced.
+
+    Raises:
+        AWSBraketRemoteExecutionError: If the account is already configured and
+            ``overwrite`` is ``False``, if the keys are refused, or if they
+            cannot be saved.
+
+    Example:
+        >>> config_aws_braket_account("AKIA...", "secret", "eu-west-3", persist=False)
+    """
+    import os
+
+    if not overwrite and get_env_variable("BRAKET_CONFIGURED") == "True":
+        raise AWSBraketRemoteExecutionError(
+            "An Amazon Braket account is already configured and overwrite is "
+            "disabled."
         )
+
+    previous_settings = _get_mpqp_aws_settings()
+    was_environment = _has_environment_credentials()
+    reuse_managed_profile = False
+    if persist:
+        reuse_managed_profile = _check_managed_profile(previous_settings)
+
+    if check:
+        import boto3
+
+        try:
+            session = boto3.Session(
+                aws_access_key_id=access_key_id,
+                aws_secret_access_key=secret_access_key,
+                aws_session_token=session_token,
+                region_name=region,
+            )
+            session.client("sts").get_caller_identity()
+        except Exception as error:
+            raise AWSBraketRemoteExecutionError(
+                f"Invalid or expired AWS credentials.\nTrace: {error}"
+            )
+
+    if not persist:
+        os.environ["AWS_ACCESS_KEY_ID"] = access_key_id
+        os.environ["AWS_SECRET_ACCESS_KEY"] = secret_access_key
+        os.environ["AWS_DEFAULT_REGION"] = region
+        if session_token is None:
+            os.environ.pop("AWS_SESSION_TOKEN", None)
+        else:
+            os.environ["AWS_SESSION_TOKEN"] = session_token
+        set_session_env_variable("BRAKET_PROFILE", "")
+        set_session_env_variable("BRAKET_AUTH_METHOD", "ENVIRONMENT")
+        set_session_env_variable("BRAKET_CONFIGURED", "True")
+        set_session_env_variable("AWS_DEFAULT_REGION", region)
+        return
+
+    def save_temporary_selection() -> None:
+        _save_mpqp_aws_settings(
+            authentication_method="TEMPORARY",
+            profile_name="mpqp-temporary",
+            configured=True,
+            previous_settings=previous_settings,
+        )
+
+    try:
+        update_aws_credentials_file(
+            profile_name="mpqp-temporary",
+            access_key_id=access_key_id,
+            secret_access_key=secret_access_key,
+            session_token=session_token,
+            region=region,
+            overwrite_existing=reuse_managed_profile,
+            complete_update=save_temporary_selection,
+        )
+    except Exception as error:
+        raise AWSBraketRemoteExecutionError(
+            f"Unable to save the AWS profile.\nTrace: {error}"
+        )
+    if was_environment:
+        _drop_environment_credentials()
+
+
+def configure_account_temporary_credentials() -> tuple[str, list[Any]]:
+    """Ask for short-term credentials and configure them in a profile managed by
+    MPQP. See :func:`config_aws_braket_account`."""
+
+    try:
+        _check_managed_profile(_get_mpqp_aws_settings())
+    except AWSBraketRemoteExecutionError as error:
+        return str(error), []
 
     from getpass import getpass
 
@@ -609,45 +800,19 @@ def configure_account_temporary_credentials() -> tuple[str, list[Any]]:
             [],
         )
 
-    import boto3
-
     try:
-        session = boto3.Session(
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
-            aws_session_token=session_token,
-            region_name=region,
+        config_aws_braket_account(
+            access_key_id, secret_access_key, region, session_token
         )
-        session.client("sts").get_caller_identity()
-    except Exception as error:
-        return f"Invalid or expired AWS credentials.\nTrace: {error}", []
-
-    def save_temporary_selection() -> None:
-        _save_mpqp_aws_settings(
-            authentication_method="TEMPORARY",
-            profile_name=profile_name,
-            configured=True,
-            previous_settings=previous_settings,
-        )
-
-    try:
-        update_aws_credentials_file(
-            profile_name=profile_name,
-            access_key_id=access_key_id,
-            secret_access_key=secret_access_key,
-            session_token=session_token,
-            region=region,
-            overwrite_existing=reuse_managed_profile,
-            complete_update=save_temporary_selection,
-        )
-    except Exception as error:
-        return f"Unable to save the AWS profile.\nTrace: {error}", []
+    except AWSBraketRemoteExecutionError as error:
+        return str(error), []
 
     return "AWS temporary credentials configured successfully.", []
 
 
 def delete_aws_braket_account() -> tuple[str, list[Any]]:
-    """Remove the Amazon Braket configuration saved in MPQP.
+    """Remove the Amazon Braket configuration saved in MPQP or kept in memory.
+    Does nothing if no account is configured.
 
     The local profile created by MPQP for temporary credentials is deleted.
     If the user selected an existing AWS profile, only its name is removed from
@@ -657,31 +822,17 @@ def delete_aws_braket_account() -> tuple[str, list[Any]]:
         A tuple containing a message describing the result and an empty list.
     """
 
+    if get_env_variable("BRAKET_CONFIGURED") != "True":
+        return "Amazon Braket is not configured.", []
+
     previous_settings = _get_mpqp_aws_settings()
+    was_environment = _has_environment_credentials()
     authentication_method = previous_settings["BRAKET_AUTH_METHOD"]
     configured_profile = previous_settings["BRAKET_PROFILE"]
     profile_name = configured_profile or "default"
     profile_is_managed = (
         authentication_method == "TEMPORARY" and configured_profile == "mpqp-temporary"
     )
-    if profile_is_managed:
-        deletion_description = (
-            "This will delete the temporary AWS credentials stored in the "
-            f"'{profile_name}' profile."
-        )
-    else:
-        deletion_description = (
-            "This will remove the AWS configuration saved in MPQP. "
-            f"The AWS '{profile_name}' profile will not be deleted."
-        )
-    decision = input(
-        colored(
-            f"{deletion_description} Continue? [y/N] ",
-            "yellow",
-        )
-    )
-    if decision.lower().strip() != "y":
-        return "Canceled.", []
 
     def clear_mpqp_settings() -> None:
         _save_mpqp_aws_settings(
@@ -726,6 +877,8 @@ def delete_aws_braket_account() -> tuple[str, list[Any]]:
         )
         return f"Unable to {action}.\nTrace: {error}", []
 
+    if was_environment:
+        _drop_environment_credentials()
     if profile_is_managed:
         return (
             f"AWS profile '{profile_name}' deleted and its MPQP configuration "

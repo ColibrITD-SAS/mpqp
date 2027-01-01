@@ -1,22 +1,73 @@
 from getpass import getpass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from termcolor import colored
 
-from mpqp.environment.env_manager import get_env_variable, save_env_variable
+from mpqp.environment.env_manager import (
+    get_env_variable,
+    remove_session_env_variable,
+    save_env_variable,
+    set_session_env_variable,
+)
+from mpqp.tools.errors import AzureRemoteExecutionError
 
 if TYPE_CHECKING:
     from azure.quantum import Workspace
     from azure.quantum.qiskit import AzureQuantumProvider
 
 
-def config_azure_account():
+def config_azure_account(
+    resource_id: str,
+    location: str,
+    *,
+    persist: bool = True,
+    check: bool = True,
+    overwrite: bool = True,
+) -> None:
     """Configure the Azure account by setting the resource ID and location.
 
-    This function will prompt the user for their Azure resource ID and location.
-    If the account is already configured, the user will be given the option to
-    update the configuration. The function validates the connection to Azure
-    before saving the credentials.
+    Args:
+        resource_id: The Azure resource ID.
+        location: The Azure resource location.
+        persist: If ``False``, nothing is written on disk and the account is
+            only valid for the current Python session.
+        check: If ``True``, the connection is tested before anything is
+            written, and the configuration is left untouched if it fails.
+        overwrite: If ``False``, an already configured account is not replaced.
+
+    Raises:
+        AzureRemoteExecutionError: If the account is already configured and
+            ``overwrite`` is ``False``, or if the connection check fails.
+
+    Example:
+        >>> config_azure_account("/subscriptions/...", "East US", persist=False)
+    """
+    if not overwrite and get_env_variable("AZURE_CONFIGURED") == "True":
+        raise AzureRemoteExecutionError(
+            "An Azure account is already configured and overwrite is disabled."
+        )
+    if check and not test_connection(resource_id, location):
+        raise AzureRemoteExecutionError(
+            "Could not connect to Azure Quantum with these resource ID and location."
+        )
+
+    values = {
+        "AZURE_RESOURCE_ID": resource_id,
+        "AZURE_LOCATION": location,
+        "AZURE_CONFIGURED": "True",
+    }
+    for key, value in values.items():
+        if persist:
+            save_env_variable(key, value)
+        else:
+            set_session_env_variable(key, value)
+
+
+def setup_azure_account():
+    """Ask for the Azure resource ID and location, and configure the account.
+
+    If the account is already configured, the user is given the option to
+    update the configuration.
 
     Returns:
         A tuple containing a message indicating the result of the configuration
@@ -44,18 +95,13 @@ def config_azure_account():
         print(colored("Empty Location", "red"))
         getpass("Press 'Enter' to continue")
         return "", []
-    if test_connection(resource_id, Location):
-        save_env_variable(f"AZURE_RESOURCE_ID", resource_id)
-        save_env_variable(f"AZURE_LOCATION", Location)
-        save_env_variable(f"AZURe_CONFIGURED", "True")
-        return f"AZURE account correctly configured", []
-    else:
-        if not was_configured:
-            save_env_variable(f"AZURE_RESOURCE_ID", resource_id)
-            save_env_variable(f"AZURE_LOCATION", Location)
-            save_env_variable(f"AZURE_CONFIGURED", "False")
+    try:
+        config_azure_account(resource_id, Location)
+    except AzureRemoteExecutionError as err:
+        print(colored(str(err), "red"))
         getpass("Press 'Enter' to continue")
         return "", []
+    return f"AZURE account correctly configured", []
 
 
 def get_azure_account_info() -> str:
@@ -81,23 +127,19 @@ def get_azure_account_info() -> str:
     return "   AZURE_RESOURCE_ID: " + display + "\n   AZURE_LOCATION: " + azure_location
 
 
-def delete_azure_account():
-    """Deletes the locally stored Azure Quantum account configuration."""
-    decision = input(
-        colored(
-            "This will delete the local Azure Quantum configuration. Continue? [y/N] ",
-            "yellow",
-        )
-    )
-    if decision.lower().strip() != "y":
-        return "Canceled.", []
+def delete_azure_account() -> tuple[str, list[Any]]:
+    """Deletes the Azure Quantum account configuration, locally stored or in
+    memory. Does nothing if no account is configured."""
+    if get_env_variable("AZURE_CONFIGURED") != "True":
+        return "Azure account is not configured.", []
 
-    save_env_variable("AZURE_RESOURCE_ID", "")
-    save_env_variable("AZURE_LOCATION", "")
-    save_env_variable("AZURE_CONFIGURED", "False")
-
-    print(colored("Azure Quantum account deleted.", "green"))
-    input("Press 'Enter' to continue")
+    keys = ("AZURE_RESOURCE_ID", "AZURE_LOCATION", "AZURE_CONFIGURED")
+    for key in keys:
+        remove_session_env_variable(key)
+    if get_env_variable("AZURE_CONFIGURED") == "True":
+        save_env_variable("AZURE_RESOURCE_ID", "")
+        save_env_variable("AZURE_LOCATION", "")
+        save_env_variable("AZURE_CONFIGURED", "False")
     return "Azure account deleted.", []
 
 

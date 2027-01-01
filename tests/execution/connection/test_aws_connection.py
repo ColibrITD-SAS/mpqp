@@ -2,14 +2,18 @@
 
 import configparser
 import os
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import pytest
+from dotenv import dotenv_values
 
 import mpqp.environment.env_manager as env_manager
 import mpqp.execution.connection.aws_connection as aws_connection
 from mpqp.execution.devices import AWSDevice
+from mpqp.tools.errors import AWSBraketRemoteExecutionError
+from tests._mpqp_files import snapshot_files
 
 pytestmark = pytest.mark.provider("braket")
 
@@ -515,3 +519,163 @@ def test_qpu_uses_device_region(mpqp_config: None):
         boto_session=device_boto3_session,
         braket_client=braket_client,
     )
+
+
+def _save_previous_profile() -> None:
+    _save_mpqp_aws_config(authentication_method="PROFILE", profile_name="old-profile")
+
+
+def _refuse_credentials(session: Mock) -> None:
+    from botocore.exceptions import ClientError
+
+    session.return_value.client.return_value.get_caller_identity.side_effect = (
+        ClientError(
+            {"Error": {"Code": "InvalidClientTokenId", "Message": "invalid"}},
+            "GetCallerIdentity",
+        )
+    )
+
+
+def test_config_account_saves_keys_without_session_token(
+    mpqp_home: Path, no_network: None
+):
+    aws_connection.config_aws_braket_account(
+        "AKIAKEYWITHOUTTOKEN", "aws-secret", "eu-west-3", check=False
+    )
+
+    aws_text = "".join(
+        path.read_text() for path in (mpqp_home / ".aws").rglob("*") if path.is_file()
+    )
+    assert "AKIAKEYWITHOUTTOKEN" in aws_text
+    assert "aws_session_token" not in aws_text
+    assert dotenv_values(mpqp_home / ".mpqp" / ".env")["BRAKET_CONFIGURED"] == "True"
+    session = aws_connection.get_boto3_session()
+    credentials = session.get_credentials()
+    assert credentials is not None
+    assert credentials.access_key == "AKIAKEYWITHOUTTOKEN"
+    assert credentials.token is None
+    assert session.region_name == "eu-west-3"
+
+
+@pytest.mark.parametrize("session_token", [None, "session-token"])
+def test_config_account_in_memory_uses_environment_credentials(
+    mpqp_home: Path,
+    no_network: None,
+    monkeypatch: pytest.MonkeyPatch,
+    session_token: str | None,
+):
+    _save_previous_profile()
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "stale-token")
+    before = snapshot_files(mpqp_home)
+
+    aws_connection.config_aws_braket_account(
+        "AKIASESSIONKEY",
+        "aws-secret",
+        "eu-west-3",
+        session_token,
+        persist=False,
+        check=False,
+    )
+
+    assert snapshot_files(mpqp_home) == before
+    assert os.environ["AWS_ACCESS_KEY_ID"] == "AKIASESSIONKEY"
+    assert os.environ["AWS_SECRET_ACCESS_KEY"] == "aws-secret"
+    assert os.environ["AWS_DEFAULT_REGION"] == "eu-west-3"
+    assert os.environ.get("AWS_SESSION_TOKEN") == session_token
+    assert env_manager.get_env_variable("BRAKET_PROFILE") == ""
+    assert env_manager.get_env_variable("BRAKET_AUTH_METHOD") == "ENVIRONMENT"
+    assert env_manager.get_env_variable("BRAKET_CONFIGURED") == "True"
+    session = aws_connection.get_boto3_session()
+    credentials = session.get_credentials()
+    assert credentials is not None
+    assert credentials.access_key == "AKIASESSIONKEY"
+    assert session.region_name == "eu-west-3"
+
+
+def test_config_profile_in_memory(mpqp_home: Path, no_network: None):
+    _save_previous_profile()
+    before = snapshot_files(mpqp_home)
+
+    aws_connection.config_aws_braket_profile("team", persist=False, check=False)
+
+    assert snapshot_files(mpqp_home) == before
+    assert env_manager.is_session_env_variable("BRAKET_PROFILE")
+    assert env_manager.get_env_variable("BRAKET_PROFILE") == "team"
+    assert not env_manager.is_session_env_variable("BRAKET_AUTH_METHOD")
+
+
+def test_config_profile_saves_profile(mpqp_home: Path, no_network: None):
+    aws_connection.config_aws_braket_profile("team", check=False)
+
+    values = dotenv_values(mpqp_home / ".mpqp" / ".env")
+    assert values["BRAKET_PROFILE"] == "team"
+    assert values["BRAKET_CONFIGURED"] == "True"
+
+
+@pytest.mark.parametrize("persist", [True, False])
+def test_failed_key_check_keeps_previous_configuration(
+    mpqp_home: Path, no_network: None, persist: bool
+):
+    import boto3
+
+    _save_previous_profile()
+    before = snapshot_files(mpqp_home)
+
+    with patch.object(boto3, "Session") as session:
+        _refuse_credentials(session)
+        with pytest.raises(AWSBraketRemoteExecutionError):
+            aws_connection.config_aws_braket_account(
+                "AKIAWRONG", "wrong-secret", "eu-west-3", persist=persist
+            )
+
+    assert snapshot_files(mpqp_home) == before
+    assert "AWS_ACCESS_KEY_ID" not in os.environ
+    assert env_manager.get_env_variable("BRAKET_PROFILE") == "old-profile"
+
+
+@pytest.mark.parametrize("persist", [True, False])
+def test_failed_profile_check_keeps_previous_configuration(
+    mpqp_home: Path, no_network: None, persist: bool
+):
+    _save_previous_profile()
+    before = snapshot_files(mpqp_home)
+
+    with pytest.raises(AWSBraketRemoteExecutionError):
+        aws_connection.config_aws_braket_profile("missing-profile", persist=persist)
+
+    assert snapshot_files(mpqp_home) == before
+    assert env_manager.get_env_variable("BRAKET_PROFILE") == "old-profile"
+
+
+@pytest.mark.parametrize(
+    "configure",
+    [
+        lambda: aws_connection.config_aws_braket_account(
+            "AKIANEW", "secret", "eu-west-3", overwrite=False, check=False
+        ),
+        lambda: aws_connection.config_aws_braket_profile(
+            "team", overwrite=False, check=False
+        ),
+    ],
+    ids=["keys", "profile"],
+)
+def test_config_refuses_to_overwrite(
+    mpqp_home: Path, no_network: None, configure: Callable[[], None]
+):
+    _save_previous_profile()
+    before = snapshot_files(mpqp_home)
+
+    with pytest.raises(AWSBraketRemoteExecutionError):
+        configure()
+
+    assert snapshot_files(mpqp_home) == before
+
+
+def test_delete_account_without_configuration(mpqp_home: Path, no_network: None):
+    (mpqp_home / ".mpqp" / ".env").unlink()
+    (mpqp_home / ".mpqp").rmdir()
+
+    with patch("builtins.input", side_effect=AssertionError("prompted")):
+        aws_connection.delete_aws_braket_account()
+
+    assert snapshot_files(mpqp_home) == {}
